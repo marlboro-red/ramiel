@@ -165,3 +165,58 @@ pub async fn add_comment(dir: &str, id: &str, body: &str) -> Result<()> {
         .await
         .map(|_| ())
 }
+
+// ── Dependency management ─────────────────────────────────────────────────────
+
+/// List dependencies of a task.
+/// direction: "up" (dependents), "down" (dependencies), or "both"
+pub async fn dep_list(dir: &str, id: &str, direction: &str) -> Result<serde_json::Value> {
+    let raw = run_bd(dir, &["dep", "list", id, "--direction", direction, "--json"])
+        .await
+        .with_context(|| format!("bd dep list {} failed", id))?;
+    serde_json::from_str(&raw).context("failed to parse bd dep list output")
+}
+
+/// Get the dependency tree for a task.
+pub async fn dep_tree(
+    dir: &str,
+    id: &str,
+    direction: &str,
+    max_depth: Option<u32>,
+) -> Result<serde_json::Value> {
+    let depth_str;
+    let mut args = vec!["dep", "tree", id, "--direction", direction, "--json"];
+    if let Some(d) = max_depth {
+        depth_str = d.to_string();
+        args.push("--max-depth");
+        args.push(&depth_str);
+    }
+    let raw = run_bd(dir, &args)
+        .await
+        .with_context(|| format!("bd dep tree {} failed", id))?;
+    serde_json::from_str(&raw).context("failed to parse bd dep tree output")
+}
+
+/// Add a dependency between two tasks.
+pub async fn dep_add(dir: &str, issue_id: &str, target_id: &str, dep_type: &str) -> Result<()> {
+    run_bd(dir, &["dep", "add", issue_id, target_id, "--type", dep_type])
+        .await
+        .with_context(|| format!("bd dep add {} {} failed", issue_id, target_id))?;
+    Ok(())
+}
+
+/// Remove a dependency from a task.
+pub async fn dep_remove(dir: &str, issue_id: &str, dep_id: &str) -> Result<()> {
+    run_bd(dir, &["dep", "remove", issue_id, dep_id])
+        .await
+        .with_context(|| format!("bd dep remove {} {} failed", issue_id, dep_id))?;
+    Ok(())
+}
+
+/// Detect cycles in the dependency graph.
+pub async fn dep_cycles(dir: &str) -> Result<serde_json::Value> {
+    let raw = run_bd(dir, &["dep", "cycles", "--json"])
+        .await
+        .context("bd dep cycles failed")?;
+    serde_json::from_str(&raw).context("failed to parse bd dep cycles output")
+}
