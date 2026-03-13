@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use tokio::sync::mpsc;
 use chrono::{NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
 
 use crate::models::{Comment, HistoryEntry, Task, TaskDetail, TimelineEntry};
 
@@ -150,6 +151,31 @@ pub const TYPE_CYCLE: &[Option<&str>] = &[
     Some("chore"),
     Some("decision"),
 ];
+
+// ── Filter presets (bdview-cb9) ───────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilterPreset {
+    pub name: String,
+    /// "ready", "in_progress", "blocked", "all"
+    pub status_filter: String,
+    /// None = all; "0", "1", "2", "3", "4", "0-1", "0-2"
+    pub priority_filter: Option<String>,
+    pub type_filter: Option<String>,
+    pub my_tasks: bool,
+    pub overdue_only: bool,
+    /// "priority", "created", "updated", "title", "id"
+    pub sort_field: String,
+    pub sort_ascending: bool,
+    pub search: Option<String>,
+}
+
+/// Transient state while the user is typing a preset name to save.
+pub struct PresetInput {
+    pub name: String,
+    /// True when the name already exists and we're asking "overwrite? [y/n]"
+    pub overwrite_confirm: bool,
+}
 
 // ── Label management types ────────────────────────────────────────────────────
 
@@ -473,14 +499,16 @@ pub enum AppEvent {
     LabelAdded(String),    // task_id
     LabelRemoved(String),  // task_id
     LabelFailed(String),
+    // bdview-cb9: presets
+    PresetsLoaded(Vec<FilterPreset>),
 }
 
 #[derive(Debug, Clone)]
 pub enum PendingAction {
-    Claim(String, String),               // (id, title)
-    Close(String, String),               // (id, title)
-    CloseWithReason(String, String, String), // (id, title, reason_text)
-    Reopen(String, String),              // (id, title)
+    Claim(String),                   // task_id
+    Close(String),                   // task_id
+    CloseWithReason(String, String), // (task_id, reason_input)
+    Reopen(String),                  // task_id
 }
 
 // ── Tree item ─────────────────────────────────────────────────────────────────
@@ -553,6 +581,14 @@ pub struct App {
     // Lifecycle action state
     pub pending_action: Option<PendingAction>,
     pub action_message: Option<(String, bool, Instant)>, // (msg, is_success, when)
+    pub action_message_ticks: u8,
+
+    // Filter presets (bdview-cb9)
+    pub presets: Vec<FilterPreset>,
+    pub active_preset: Option<String>,
+    pub preset_input: Option<PresetInput>,
+    pub show_preset_picker: bool,
+    pub preset_picker_idx: usize,
 
     // Channels
     pub tx: mpsc::Sender<AppEvent>,
@@ -598,6 +634,12 @@ impl App {
             error: None,
             pending_action: None,
             action_message: None,
+            action_message_ticks: 0,
+            presets: Vec::new(),
+            active_preset: None,
+            preset_input: None,
+            show_preset_picker: false,
+            preset_picker_idx: 0,
             tx,
             rx,
         }
@@ -775,19 +817,19 @@ impl App {
     }
 
     /// Set of task IDs that appear in the Blocked filter cache.
-    pub fn blocked_ids(&self) -> HashSet<&str> {
+    pub fn blocked_ids(&self) -> HashSet<String> {
         self.raw_cache[ViewFilter::Blocked.index()]
             .as_deref()
             .unwrap_or(&[])
             .iter()
-            .map(|t| t.id.as_str())
+            .map(|t| t.id.clone())
             .collect()
     }
 
     /// Display status for a task — cross-references blocked cache so
     /// blocked tasks show correctly in every filter view.
     pub fn display_status<'a>(&self, task: &'a Task) -> &'a str {
-        if task.status == "open" && self.blocked_ids().contains(task.id.as_str()) {
+        if task.status == "open" && self.blocked_ids().contains(&task.id) {
             "blocked"
         } else {
             &task.status
@@ -853,6 +895,7 @@ impl App {
     pub fn cycle_filter(&mut self) {
         self.filter = self.filter.next();
         self.recompute_visible();
+        self.active_preset = None;
         if let Some(task) = self.selected_task() {
             let id = task.id.clone();
             self.fetch_detail(id);
@@ -900,6 +943,7 @@ impl App {
         self.label_filter.clear();
         self.sort_field = SortField::Priority;
         self.sort_ascending = true;
+        self.active_preset = None;
         self.recompute_visible();
     }
 
@@ -946,6 +990,190 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    // --- Filter presets (bdview-cb9) ---
+
+    /// Start the "save preset" name-input flow.
+    pub fn start_preset_input(&mut self) {
+        self.preset_input = Some(PresetInput {
+            name: String::new(),
+            overwrite_confirm: false,
+        });
+    }
+
+    /// Called when user presses Enter in preset name input.
+    pub fn try_save_preset_input(&mut self) {
+        let name = match &self.preset_input {
+            Some(pi) if !pi.overwrite_confirm => pi.name.trim().to_string(),
+            _ => return,
+        };
+        if name.is_empty() {
+            return;
+        }
+        let exists = self.presets.iter().any(|p| p.name == name);
+        if exists {
+            if let Some(ref mut pi) = self.preset_input {
+                pi.overwrite_confirm = true;
+            }
+        } else {
+            self.save_preset(name);
+            self.preset_input = None;
+        }
+    }
+
+    /// Called when user confirms overwrite with 'y'.
+    pub fn confirm_preset_overwrite(&mut self) {
+        let name = match &self.preset_input {
+            Some(pi) if pi.overwrite_confirm => pi.name.trim().to_string(),
+            _ => return,
+        };
+        self.save_preset(name);
+        self.preset_input = None;
+    }
+
+    /// Capture the current filter state into a named preset and persist it.
+    pub fn save_preset(&mut self, name: String) {
+        let preset = self.current_filter_state_as_preset(name.clone());
+        if let Some(idx) = self.presets.iter().position(|p| p.name == name) {
+            self.presets[idx] = preset;
+        } else {
+            self.presets.push(preset);
+        }
+        self.active_preset = Some(name);
+        self.status_message = Some(format!("Preset saved: {}", self.active_preset.as_deref().unwrap_or("")));
+        self.action_message_ticks = 20;
+        let presets = self.presets.clone();
+        tokio::spawn(async move {
+            let _ = crate::config::save_presets(&presets).await;
+        });
+    }
+
+    fn current_filter_state_as_preset(&self, name: String) -> FilterPreset {
+        FilterPreset {
+            name,
+            status_filter: match self.filter {
+                ViewFilter::Ready => "ready".to_string(),
+                ViewFilter::InProgress => "in_progress".to_string(),
+                ViewFilter::Blocked => "blocked".to_string(),
+                ViewFilter::All => "all".to_string(),
+            },
+            priority_filter: self.priority_filter.map(|pf| match pf {
+                PriorityFilter::Exact(p) => p.to_string(),
+                PriorityFilter::UpTo(n) => format!("0-{}", n),
+            }),
+            type_filter: self.type_filter.clone(),
+            my_tasks: self.my_tasks,
+            overdue_only: self.overdue_only,
+            sort_field: match self.sort_field {
+                SortField::Priority => "priority".to_string(),
+                SortField::Created => "created".to_string(),
+                SortField::Updated => "updated".to_string(),
+                SortField::Title => "title".to_string(),
+                SortField::Id => "id".to_string(),
+            },
+            sort_ascending: self.sort_ascending,
+            search: if self.search.is_empty() {
+                None
+            } else {
+                Some(self.search.clone())
+            },
+        }
+    }
+
+    /// Apply a preset by index, updating all filter state.
+    pub fn apply_preset(&mut self, index: usize) {
+        let preset = match self.presets.get(index) {
+            Some(p) => p.clone(),
+            None => return,
+        };
+        self.filter = match preset.status_filter.as_str() {
+            "ready" => ViewFilter::Ready,
+            "in_progress" => ViewFilter::InProgress,
+            "blocked" => ViewFilter::Blocked,
+            _ => ViewFilter::All,
+        };
+        self.priority_filter = preset.priority_filter.as_deref().and_then(parse_priority_filter);
+        self.type_filter = preset.type_filter.clone();
+        self.my_tasks = preset.my_tasks;
+        self.overdue_only = preset.overdue_only;
+        self.sort_field = match preset.sort_field.as_str() {
+            "created" => SortField::Created,
+            "updated" => SortField::Updated,
+            "title" => SortField::Title,
+            "id" => SortField::Id,
+            _ => SortField::Priority,
+        };
+        self.sort_ascending = preset.sort_ascending;
+        if let Some(ref s) = preset.search {
+            self.search = s.clone();
+        } else {
+            self.search.clear();
+        }
+        self.active_preset = Some(preset.name.clone());
+        self.recompute_visible();
+        self.selected_idx = 0;
+        self.detail = None;
+        self.detail_scroll = 0;
+        self.status_message = Some(format!("Loaded preset: {}", preset.name));
+        self.action_message_ticks = 20;
+    }
+
+    /// Delete a preset by index.
+    pub fn delete_preset(&mut self, index: usize) {
+        if index >= self.presets.len() {
+            return;
+        }
+        let name = self.presets[index].name.clone();
+        self.presets.remove(index);
+        if self.active_preset.as_deref() == Some(&name) {
+            self.active_preset = None;
+        }
+        if self.preset_picker_idx >= self.presets.len() && !self.presets.is_empty() {
+            self.preset_picker_idx = self.presets.len() - 1;
+        }
+        let presets = self.presets.clone();
+        tokio::spawn(async move {
+            let _ = crate::config::save_presets(&presets).await;
+        });
+    }
+
+    /// Compact summary of a preset's filters for display in the picker.
+    pub fn preset_summary(&self, preset: &FilterPreset) -> String {
+        let mut parts = Vec::new();
+        if preset.status_filter != "all" {
+            parts.push(preset.status_filter.to_uppercase());
+        }
+        if let Some(ref pf) = preset.priority_filter {
+            parts.push(format!("PRI:{}", pf));
+        }
+        if let Some(ref tf) = preset.type_filter {
+            parts.push(tf.to_uppercase());
+        }
+        if preset.my_tasks {
+            parts.push("@ME".to_string());
+        }
+        if preset.overdue_only {
+            parts.push("!DUE".to_string());
+        }
+        if preset.sort_field != "priority" || !preset.sort_ascending {
+            let dir = if preset.sort_ascending { "▲" } else { "▼" };
+            parts.push(format!("SORT:{}{}", preset.sort_field.to_uppercase(), dir));
+        }
+        if parts.is_empty() {
+            "ALL".to_string()
+        } else {
+            parts.join(" ")
+        }
+    }
+
+    pub fn open_preset_picker(&mut self) {
+        self.show_preset_picker = true;
+        self.preset_picker_idx = 0;
+    }
+
+    pub fn close_preset_picker(&mut self) {
+        self.show_preset_picker = false;
     }
 
     pub fn fetch_comments(&mut self, id: String) {
@@ -1194,30 +1422,28 @@ impl App {
     // ── Lifecycle action helpers ──────────────────────────────────────────────
 
     /// Initiate a claim, close, or reopen confirmation for the selected task.
-    pub fn initiate_action(&mut self, make_action: impl FnOnce(String, String) -> PendingAction) {
+    pub fn initiate_action(&mut self, make: fn(String) -> PendingAction) {
         if let Some(task) = self.selected_task() {
-            let id = task.id.clone();
-            let title = task.title.clone();
-            self.pending_action = Some(make_action(id, title));
+            self.pending_action = Some(make(task.id.clone()));
             self.action_message = None;
         }
     }
 
     /// Switch Close → CloseWithReason to start reason text entry.
     pub fn start_reason_input(&mut self) {
-        if let Some(PendingAction::Close(id, title)) = self.pending_action.take() {
-            self.pending_action = Some(PendingAction::CloseWithReason(id, title, String::new()));
+        if let Some(PendingAction::Close(id)) = self.pending_action.take() {
+            self.pending_action = Some(PendingAction::CloseWithReason(id, String::new()));
         }
     }
 
     pub fn reason_push(&mut self, c: char) {
-        if let Some(PendingAction::CloseWithReason(_, _, ref mut reason)) = self.pending_action {
+        if let Some(PendingAction::CloseWithReason(_, ref mut reason)) = self.pending_action {
             reason.push(c);
         }
     }
 
     pub fn reason_backspace(&mut self) {
-        if let Some(PendingAction::CloseWithReason(_, _, ref mut reason)) = self.pending_action {
+        if let Some(PendingAction::CloseWithReason(_, ref mut reason)) = self.pending_action {
             reason.pop();
         }
     }
@@ -1229,7 +1455,7 @@ impl App {
     /// Execute the confirmed action asynchronously.
     pub fn confirm_action(&mut self) {
         match self.pending_action.take() {
-            Some(PendingAction::Claim(id, _)) => {
+            Some(PendingAction::Claim(id)) => {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     match crate::beads::claim_task(&id).await {
@@ -1249,7 +1475,7 @@ impl App {
                     }
                 });
             }
-            Some(PendingAction::Close(id, _)) => {
+            Some(PendingAction::Close(id)) => {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     match crate::beads::close_task(&id, None).await {
@@ -1268,7 +1494,7 @@ impl App {
                     }
                 });
             }
-            Some(PendingAction::CloseWithReason(id, _, reason)) => {
+            Some(PendingAction::CloseWithReason(id, reason)) => {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     match crate::beads::close_task(&id, Some(&reason)).await {
@@ -1287,7 +1513,7 @@ impl App {
                     }
                 });
             }
-            Some(PendingAction::Reopen(id, _)) => {
+            Some(PendingAction::Reopen(id)) => {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     match crate::beads::reopen_task(&id).await {
@@ -1312,10 +1538,17 @@ impl App {
     }
 
     /// Clear action_message if it has been showing for more than 5 seconds.
+    /// Also decrement action_message_ticks countdown (clears status_message).
     pub fn tick_action_message(&mut self) {
         if let Some((_, _, when)) = self.action_message {
             if when.elapsed().as_secs() >= 5 {
                 self.action_message = None;
+            }
+        }
+        if self.action_message_ticks > 0 {
+            self.action_message_ticks -= 1;
+            if self.action_message_ticks == 0 {
+                self.status_message = None;
             }
         }
     }
@@ -1538,6 +1771,24 @@ impl App {
             AppEvent::LabelFailed(msg) => {
                 self.error = Some(format!("Label error: {}", msg));
             }
+            AppEvent::PresetsLoaded(presets) => {
+                self.presets = presets;
+            }
         }
+    }
+}
+
+/// Parse a priority filter string like "0", "1", "0-1", "0-2" into a PriorityFilter.
+fn parse_priority_filter(s: &str) -> Option<PriorityFilter> {
+    if s.contains('-') {
+        let parts: Vec<&str> = s.splitn(2, '-').collect();
+        if parts.len() == 2 {
+            let hi = parts[1].parse::<u8>().ok()?;
+            Some(PriorityFilter::UpTo(hi))
+        } else {
+            None
+        }
+    } else {
+        s.parse::<u8>().ok().map(PriorityFilter::Exact)
     }
 }

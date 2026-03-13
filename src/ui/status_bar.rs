@@ -156,12 +156,10 @@ fn label_input_content(input: &crate::app::LabelInput) -> Line<'static> {
 
 fn confirm_bar_content(action: &PendingAction) -> Line<'static> {
     match action {
-        PendingAction::Claim(id, title) => {
-            let truncated = truncate_title(title, 40);
+        PendingAction::Claim(id) => {
             Line::from(vec![
                 Span::styled(" claim ", steel_style().fg(NERV_SOFT_AMBER)),
                 Span::styled(id.clone(), content_style().fg(NERV_ORANGE)),
-                Span::styled(format!(" \"{}\"", truncated), content_style()),
                 Span::styled("  ", dim_style()),
                 Span::styled("y", content_style().fg(NERV_SOFT_GREEN)),
                 Span::styled(" yes  ", dim_style()),
@@ -170,12 +168,10 @@ fn confirm_bar_content(action: &PendingAction) -> Line<'static> {
                 Span::styled("esc cancel", dim_style()),
             ])
         }
-        PendingAction::Close(id, title) => {
-            let truncated = truncate_title(title, 35);
+        PendingAction::Close(id) => {
             Line::from(vec![
                 Span::styled(" close ", steel_style().fg(NERV_SOFT_AMBER)),
                 Span::styled(id.clone(), content_style().fg(NERV_ORANGE)),
-                Span::styled(format!(" \"{}\"", truncated), content_style()),
                 Span::styled("  ", dim_style()),
                 Span::styled("y", content_style().fg(NERV_SOFT_GREEN)),
                 Span::styled(" yes  ", dim_style()),
@@ -186,12 +182,9 @@ fn confirm_bar_content(action: &PendingAction) -> Line<'static> {
                 Span::styled("esc cancel", dim_style()),
             ])
         }
-        PendingAction::CloseWithReason(id, title, reason) => Line::from(vec![
+        PendingAction::CloseWithReason(id, reason) => Line::from(vec![
             Span::styled(" close ", steel_style().fg(NERV_SOFT_AMBER)),
-            Span::styled(
-                format!("{} \"{}\"", id, truncate_title(title, 25)),
-                content_style().fg(NERV_ORANGE),
-            ),
+            Span::styled(id.clone(), content_style().fg(NERV_ORANGE)),
             Span::styled("  reason: ", steel_style()),
             Span::styled(reason.clone(), content_style()),
             Span::styled("█  ", default_style()),
@@ -199,12 +192,10 @@ fn confirm_bar_content(action: &PendingAction) -> Line<'static> {
             Span::styled(" submit  ", dim_style()),
             Span::styled("esc cancel", dim_style()),
         ]),
-        PendingAction::Reopen(id, title) => {
-            let truncated = truncate_title(title, 38);
+        PendingAction::Reopen(id) => {
             Line::from(vec![
                 Span::styled(" reopen ", steel_style().fg(NERV_SOFT_AMBER)),
                 Span::styled(id.clone(), content_style().fg(NERV_ORANGE)),
-                Span::styled(format!(" \"{}\"", truncated), content_style()),
                 Span::styled("  ", dim_style()),
                 Span::styled("y", content_style().fg(NERV_SOFT_GREEN)),
                 Span::styled(" yes  ", dim_style()),
