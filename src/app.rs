@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 
-use crate::models::{Comment, Task, TaskDetail};
+use crate::models::{Comment, HistoryEntry, Task, TaskDetail, TimelineEntry};
 
 pub const ISSUE_TYPES: &[&str] = &["task", "bug", "feature", "chore", "epic", "decision"];
 pub const PRIORITIES: &[&str] = &["P0", "P1", "P2", "P3", "P4"];
@@ -24,6 +24,7 @@ pub enum ViewMode {
     Detail,
     Graph,
     Comments,
+    Timeline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)]
@@ -250,12 +251,117 @@ fn move_cursor_right(s: &str, cursor: &mut usize) {
     }
 }
 
+/// Build a unified, chronologically sorted timeline from history diffs and comments.
+fn build_timeline(history: Vec<HistoryEntry>, comments: Vec<Comment>) -> Vec<TimelineEntry> {
+    let mut entries: Vec<TimelineEntry> = Vec::new();
+
+    // bd history returns newest-first; reverse to oldest-first for diffing
+    let mut history = history;
+    history.reverse();
+
+    for (i, h) in history.iter().enumerate() {
+        let ts = h.commit_date.clone();
+        let actor = Some(h.committer.clone());
+
+        if i == 0 {
+            entries.push(TimelineEntry {
+                timestamp: ts,
+                entry_type: "created".to_string(),
+                actor,
+                summary: "Task created".to_string(),
+                detail: None,
+                body: None,
+            });
+        } else {
+            let prev = &history[i - 1].issue;
+            let curr = &h.issue;
+
+            if prev.status != curr.status {
+                if let Some(ref new_s) = curr.status {
+                    entries.push(TimelineEntry {
+                        timestamp: ts.clone(),
+                        entry_type: "status_changed".to_string(),
+                        actor: actor.clone(),
+                        summary: format!("Status → {}", new_s),
+                        detail: prev.status.clone().map(|s| format!("was: {}", s)),
+                        body: None,
+                    });
+                }
+            }
+
+            if prev.priority != curr.priority {
+                if let Some(new_p) = curr.priority {
+                    entries.push(TimelineEntry {
+                        timestamp: ts.clone(),
+                        entry_type: "priority_changed".to_string(),
+                        actor: actor.clone(),
+                        summary: format!("Priority → P{}", new_p),
+                        detail: prev.priority.map(|p| format!("was: P{}", p)),
+                        body: None,
+                    });
+                }
+            }
+
+            if prev.owner != curr.owner {
+                entries.push(TimelineEntry {
+                    timestamp: ts.clone(),
+                    entry_type: "owner_changed".to_string(),
+                    actor: actor.clone(),
+                    summary: format!(
+                        "Owner → {}",
+                        curr.owner.as_deref().unwrap_or("unassigned")
+                    ),
+                    detail: prev.owner.clone().map(|o| format!("was: {}", o)),
+                    body: None,
+                });
+            }
+
+            if prev.notes != curr.notes && curr.notes.is_some() {
+                entries.push(TimelineEntry {
+                    timestamp: ts.clone(),
+                    entry_type: "notes_updated".to_string(),
+                    actor: actor.clone(),
+                    summary: "Notes updated".to_string(),
+                    detail: None,
+                    body: None,
+                });
+            }
+
+            if prev.closed_at.is_none() && curr.closed_at.is_some() {
+                entries.push(TimelineEntry {
+                    timestamp: ts.clone(),
+                    entry_type: "closed".to_string(),
+                    actor: actor.clone(),
+                    summary: "Task closed".to_string(),
+                    detail: None,
+                    body: None,
+                });
+            }
+        }
+    }
+
+    for comment in comments {
+        entries.push(TimelineEntry {
+            timestamp: comment.created_at.clone().unwrap_or_default(),
+            entry_type: "comment".to_string(),
+            actor: comment.author.clone(),
+            summary: "Comment".to_string(),
+            detail: None,
+            body: Some(comment.body.clone()),
+        });
+    }
+
+    entries.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    entries
+}
+
 pub enum AppEvent {
     FilterLoaded(ViewFilter, Vec<Task>),
     DetailLoaded(Box<TaskDetail>),
     CommentsLoaded(String, Vec<Comment>),
     CommentAdded(String),
     CommentFailed(String),
+    TimelineLoaded(String, Vec<TimelineEntry>),
     Error(String),
     TaskCreated(String),
     CreateFailed(String),
@@ -302,6 +408,9 @@ pub struct App {
     pub comment_error: Option<String>,
     pub message: Option<String>,
 
+    // Timeline state
+    pub timeline_cache: HashMap<String, Vec<TimelineEntry>>,
+
     // Async state
     pub loading: bool,
     pub error: Option<String>,
@@ -334,6 +443,7 @@ impl App {
             comment_input: String::new(),
             comment_error: None,
             message: None,
+            timeline_cache: HashMap::new(),
             loading: true,
             error: None,
             tx,
@@ -527,20 +637,25 @@ impl App {
         self.view_mode = match self.view_mode {
             ViewMode::Detail => ViewMode::Graph,
             ViewMode::Graph => ViewMode::Detail,
-            ViewMode::Comments => ViewMode::Detail,
+            ViewMode::Comments | ViewMode::Timeline => ViewMode::Detail,
         };
         self.detail_scroll = 0;
     }
 
+    /// Cycle: Detail/Graph → Comments → Timeline → Detail
     pub fn toggle_comments(&mut self) {
-        if self.view_mode == ViewMode::Comments {
-            self.view_mode = ViewMode::Detail;
-        } else {
-            self.view_mode = ViewMode::Comments;
-            self.detail_scroll = 0;
-            let id = self.selected_task().map(|t| t.id.clone());
-            if let Some(id) = id {
-                self.fetch_comments(id);
+        self.view_mode = match self.view_mode {
+            ViewMode::Comments => ViewMode::Timeline,
+            ViewMode::Timeline => ViewMode::Detail,
+            _ => ViewMode::Comments,
+        };
+        self.detail_scroll = 0;
+        let id = self.selected_task().map(|t| t.id.clone());
+        if let Some(id) = id {
+            match self.view_mode {
+                ViewMode::Comments => self.fetch_comments(id),
+                ViewMode::Timeline => self.fetch_timeline(id),
+                _ => {}
             }
         }
     }
@@ -562,6 +677,26 @@ impl App {
         });
     }
 
+    pub fn fetch_timeline(&mut self, id: String) {
+        if self.timeline_cache.contains_key(&id) {
+            return;
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let history = crate::beads::get_history(&id).await;
+            let comments = crate::beads::get_comments(&id).await;
+            match (history, comments) {
+                (Ok(history), Ok(comments)) => {
+                    let entries = build_timeline(history, comments);
+                    let _ = tx.send(AppEvent::TimelineLoaded(id, entries)).await;
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    let _ = tx.send(AppEvent::Error(e.to_string())).await;
+                }
+            }
+        });
+    }
+
     /// Reload all filter caches in parallel.
     pub fn trigger_refresh(&mut self) {
         self.loading = true;
@@ -570,6 +705,7 @@ impl App {
         self.cache = Default::default();
         self.detail_cache.clear();
         self.comments_cache.clear();
+        self.timeline_cache.clear();
 
         for &filter in &ALL_FILTERS {
             let tx = self.tx.clone();
@@ -724,6 +860,9 @@ impl App {
                 self.message = Some("✓ Comment added".to_string());
                 self.comments_cache.remove(&task_id);
                 self.fetch_comments(task_id);
+            }
+            AppEvent::TimelineLoaded(task_id, entries) => {
+                self.timeline_cache.insert(task_id, entries);
             }
             AppEvent::Error(msg) => {
                 self.error = Some(msg);

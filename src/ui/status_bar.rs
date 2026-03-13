@@ -46,7 +46,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         ))
     } else {
         let hint = match app.view_mode {
-            ViewMode::Comments => " j/k↕  Tab⇄  a:ADD  C:detail  R:REFRESH  /:SEARCH  g/G:TOP/BOT  n:NEW  q:ABORT",
+            ViewMode::Comments => " j/k↕  Tab⇄  a:ADD  C:timeline  R:REFRESH  /:SEARCH  g/G:TOP/BOT  n:NEW  q:ABORT",
+            ViewMode::Timeline => " j/k↕  Tab⇄  C:detail  R:REFRESH  /:SEARCH  g/G:TOP/BOT  n:NEW  q:ABORT",
             _ => " j/k↕  SPC:expand  Tab⇄  f:FILTER  v:GRAPH  C:comments  R:REFRESH  /:SEARCH  g/G:TOP/BOT  n:NEW  q:ABORT",
         };
         Line::from(Span::styled(hint, dim_style()))

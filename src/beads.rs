@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use tokio::process::Command;
 
-use crate::models::{Comment, Task, TaskDetail};
+use crate::models::{Comment, HistoryEntry, Task, TaskDetail};
 
 async fn run_bd(args: &[&str]) -> Result<String> {
     let output = Command::new("bd")
@@ -62,6 +62,13 @@ pub async fn add_comment(id: &str, body: &str) -> Result<()> {
         .await
         .with_context(|| format!("bd comments add {} failed", id))?;
     Ok(())
+}
+
+pub async fn get_history(id: &str) -> Result<Vec<HistoryEntry>> {
+    let raw = run_bd(&["history", id, "--json"])
+        .await
+        .with_context(|| format!("bd history {} failed", id))?;
+    serde_json::from_str(&raw).context("failed to parse bd history output as JSON")
 }
 
 pub async fn get_detail(id: &str) -> Result<TaskDetail> {
