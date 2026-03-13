@@ -12,7 +12,7 @@ struct PresetsFile {
 
 fn presets_path() -> Option<PathBuf> {
     let config_dir = dirs::config_dir()?;
-    Some(config_dir.join("bdview").join("presets.toml"))
+    Some(config_dir.join("ramiel").join("presets.toml"))
 }
 
 pub async fn load_presets() -> Vec<FilterPreset> {

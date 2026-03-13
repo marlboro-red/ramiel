@@ -525,7 +525,7 @@ const TaskDetailView = (() => {
                 <div class="modal-title">ADD DEPENDENCY</div>
                 <div class="form-field">
                   <label>Target Task ID</label>
-                  <input id="dep-target-input" type="text" placeholder="e.g. bdview-ckk.1"
+                  <input id="dep-target-input" type="text" placeholder="e.g. ramiel-ckk.1"
                     autocomplete="off"
                     oninput="TaskDetailView.onDepTargetInput(this.value)" />
                   <div id="dep-search-dropdown" class="autocomplete-list" style="display:none"></div>
