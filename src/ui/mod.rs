@@ -3,6 +3,7 @@ pub mod create_modal;
 pub mod detail;
 pub mod graph;
 pub mod header;
+pub mod preset_picker;
 pub mod status_bar;
 pub mod task_list;
 pub mod theme;
@@ -48,5 +49,10 @@ pub fn render(frame: &mut Frame, app: &App) {
     // Render create modal on top of everything when in Creating mode
     if app.mode == AppMode::Creating {
         create_modal::render(frame, app);
+    }
+
+    // Render preset picker overlay
+    if app.show_preset_picker {
+        preset_picker::render(frame, app);
     }
 }

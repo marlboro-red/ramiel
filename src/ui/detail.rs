@@ -71,7 +71,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     }
 
     // STATUS
-    let display_st = app.display_status(task);
+    let display_st = app.display_status(&task);
     let st_color = status_color(display_st);
     let st_label = status_label(display_st);
     lines.push(Line::from(vec![

@@ -7,7 +7,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::App;
+use crate::app::{App, SortField};
 use super::theme::*;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -47,30 +47,38 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(count_str, dim_style()),
     ];
 
-    // Filter badges
-    if let Some(pf) = app.priority_filter {
+    if let Some(ref preset_name) = app.active_preset {
+        // Show preset name instead of individual filter pills
         mid_parts.push(Span::styled(
-            format!("  PRI:{}", pf.label()),
-            default_style().fg(NERV_AMBER),
+            format!("  [{}]", preset_name),
+            default_style().fg(NERV_ORANGE).add_modifier(Modifier::BOLD),
         ));
-    }
-    if let Some(ref tf) = app.type_filter {
-        mid_parts.push(Span::styled(
-            format!("  TYPE:{}", tf.to_uppercase()),
-            default_style().fg(NERV_AMBER),
-        ));
-    }
-    if app.my_tasks {
-        mid_parts.push(Span::styled("  @:ME", default_style().fg(NERV_GREEN)));
-    }
-    if app.overdue_only {
-        mid_parts.push(Span::styled("  !DUE", default_style().fg(NERV_RED)));
+    } else {
+        // Show individual filter badges when no preset is active
+        if let Some(pf) = app.priority_filter {
+            mid_parts.push(Span::styled(
+                format!("  PRI:{}", pf.label()),
+                default_style().fg(NERV_AMBER),
+            ));
+        }
+        if let Some(ref tf) = app.type_filter {
+            mid_parts.push(Span::styled(
+                format!("  TYPE:{}", tf.to_uppercase()),
+                default_style().fg(NERV_AMBER),
+            ));
+        }
+        if app.my_tasks {
+            mid_parts.push(Span::styled("  @:ME", default_style().fg(NERV_GREEN)));
+        }
+        if app.overdue_only {
+            mid_parts.push(Span::styled("  !DUE", default_style().fg(NERV_RED)));
+        }
     }
 
-    // Sort indicator (dim if default priority/ascending, amber if changed)
+    // Sort indicator (dim if default, amber if changed)
     let sort_dir = if app.sort_ascending { "▲" } else { "▼" };
     let sort_label = format!("  SORT:{}{}", app.sort_field.label(), sort_dir);
-    let sort_color = if app.has_active_filters() || app.sort_field != crate::app::SortField::Priority || !app.sort_ascending {
+    let sort_color = if app.has_active_filters() || app.sort_field != SortField::Priority || !app.sort_ascending {
         NERV_AMBER
     } else {
         NERV_DIM_GREEN
