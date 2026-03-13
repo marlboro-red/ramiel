@@ -3,7 +3,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::Modifier,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::{Block, Borders, Paragraph},
     Frame,
 };
 
@@ -12,98 +12,83 @@ use super::theme::*;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let now = Utc::now();
-    let time_str = now.format("%H:%M:%S").to_string();
+    // Time without seconds — less visual noise
+    let time_str = now.format("%H:%M UTC").to_string();
 
-    // Sync ratio: fraction of caches loaded
-    let loads = app.loads_done.min(4);
-    let sync_pct = loads * 25;
-    let sync_str = if app.loading {
-        format!("SYNC:{:>3}%", sync_pct)
-    } else {
-        "SYNC:100%".to_string()
-    };
-
-    // Task counts: shown (tree rows) / visible (after filters) / raw (before filters)
+    // Task counts
     let raw_total = app.raw_task_count();
     let visible = app.current_tasks().len();
-    let shown = app.tree_items().len();
     let count_str = if visible < raw_total {
-        format!("  [{}/{}/{}]", shown, visible, raw_total)
+        format!("{}/{}", visible, raw_total)
     } else {
-        format!("  [{}/{}]", shown, raw_total)
+        format!("{}", raw_total)
     };
 
-    let left = Span::styled(
-        " ◈ TASK VIEWER",
-        title_style().add_modifier(Modifier::BOLD),
-    );
+    let ready_str = if app.loading { "SYNCING" } else { "READY" };
 
-    let mut mid_parts = vec![
-        Span::styled("  PATTERN:", dim_style()),
-        Span::styled("BLUE", default_style().fg(NERV_PURPLE).add_modifier(Modifier::BOLD)),
-        Span::styled("  AT:", dim_style()),
-        Span::styled("ACTIVE", default_style().fg(NERV_GREEN)),
-        Span::styled(format!("  {}", sync_str), dim_style()),
-        Span::styled(count_str, dim_style()),
-    ];
+    // Left: clean title
+    let left = Span::styled(" RAMIEL", title_style().add_modifier(Modifier::BOLD));
+    let left_len = " RAMIEL".len();
 
-    // Filter badges
+    // Right: status — tasks — time
+    let right_str = format!("{} ─ {} tasks ─ {} ", ready_str, count_str, time_str);
+    let right_len = right_str.len();
+
+    // Filter badges (middle)
+    let mut filter_parts: Vec<Span<'static>> = Vec::new();
     if let Some(pf) = app.priority_filter {
-        mid_parts.push(Span::styled(
-            format!("  PRI:{}", pf.label()),
-            default_style().fg(NERV_AMBER),
+        filter_parts.push(Span::styled(
+            format!(" pri:{}", pf.label()),
+            steel_style(),
         ));
     }
     if let Some(ref tf) = app.type_filter {
-        mid_parts.push(Span::styled(
-            format!("  TYPE:{}", tf.to_uppercase()),
-            default_style().fg(NERV_AMBER),
+        filter_parts.push(Span::styled(
+            format!(" type:{}", tf.to_lowercase()),
+            steel_style(),
         ));
     }
     if app.my_tasks {
-        mid_parts.push(Span::styled("  @:ME", default_style().fg(NERV_GREEN)));
+        filter_parts.push(Span::styled(" @me", steel_style()));
     }
     if app.overdue_only {
-        mid_parts.push(Span::styled("  !DUE", default_style().fg(NERV_RED)));
+        filter_parts.push(Span::styled(" !due", default_style().fg(NERV_SOFT_RED)));
     }
     if !app.label_filter.is_empty() {
-        mid_parts.push(Span::styled(
-            format!("  #:{}", app.label_filter.join(",")),
-            default_style().fg(NERV_GREEN),
+        filter_parts.push(Span::styled(
+            format!(" #{}", app.label_filter.join(",")),
+            steel_style(),
+        ));
+    }
+    // Sort indicator (only if non-default)
+    if app.sort_field != crate::app::SortField::Priority || !app.sort_ascending {
+        let sort_dir = if app.sort_ascending { "▲" } else { "▼" };
+        filter_parts.push(Span::styled(
+            format!(" sort:{}{}", app.sort_field.label().to_lowercase(), sort_dir),
+            steel_style(),
         ));
     }
 
-    // Sort indicator (dim if default priority/ascending, amber if changed)
-    let sort_dir = if app.sort_ascending { "▲" } else { "▼" };
-    let sort_label = format!("  SORT:{}{}", app.sort_field.label(), sort_dir);
-    let sort_color = if app.has_active_filters() || app.sort_field != crate::app::SortField::Priority || !app.sort_ascending {
-        NERV_AMBER
-    } else {
-        NERV_DIM_GREEN
-    };
-    mid_parts.push(Span::styled(sort_label, default_style().fg(sort_color)));
+    let filter_len: usize = filter_parts.iter().map(|s| s.content.len()).sum();
 
-    // Compute used width for mid parts
-    let left_len = " ◈ TASK VIEWER".len();
-    let mid_len: usize = mid_parts.iter().map(|s| s.content.len()).sum();
-    let right_len = time_str.len() + 1; // +1 for trailing space
-
-    let padding_len = area
-        .width
-        .saturating_sub((left_len + mid_len + right_len + 2) as u16) as usize;
+    // Separator: fills remaining space
+    let total_used = left_len + filter_len + right_len + 2; // +2 for block borders
+    let sep_len = (area.width as usize).saturating_sub(total_used + 1);
+    let separator = "─".repeat(sep_len);
 
     let mut spans: Vec<Span<'static>> = Vec::new();
     spans.push(left);
-    spans.extend(mid_parts);
-    spans.push(Span::raw(" ".repeat(padding_len)));
-    spans.push(Span::styled(time_str, default_style()));
-    spans.push(Span::raw(" "));
+    spans.extend(filter_parts);
+    spans.push(Span::styled(format!(" {}", separator), dim_style()));
+    spans.push(Span::styled(
+        format!(" {} ", right_str),
+        steel_style(),
+    ));
 
     let line = Line::from(spans);
 
     let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
+        .borders(Borders::BOTTOM)
         .border_style(border_style())
         .style(default_style());
 

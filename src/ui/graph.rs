@@ -4,7 +4,7 @@ use ratatui::{
     layout::Rect,
     style::Modifier,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::{Block, Borders, Paragraph},
     Frame,
 };
 
@@ -23,9 +23,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let block = Block::default()
-        .title(Span::styled(" ◈ DEP GRAPH ", title_style()))
+        .title(Span::styled(" graph ", steel_style()))
         .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
         .border_style(border_st)
         .style(default_style());
 
@@ -113,9 +112,9 @@ fn build_graph(
             lines.extend(render_fan_in(n, dep_w, group_indent, center, "BLOCKS"));
         } else {
             for dep in &blocked_by {
-                lines.extend(render_centered_dep_box(dep, inner_w, center, NERV_RED, blocked_ids));
+                lines.extend(render_centered_dep_box(dep, inner_w, center, NERV_SOFT_RED, blocked_ids));
             }
-            lines.push(spanline(format!("{}│ BLOCKS", spaces(center)), dim_style()));
+            lines.push(spanline(format!("{}│ blocks", spaces(center)), dim_style()));
             lines.push(spanline(format!("{}▼", spaces(center)), dim_style()));
         }
     }
@@ -132,7 +131,7 @@ fn build_graph(
         ));
         lines.push(spanline(format!("{}▼", spaces(center)), dim_style()));
         for parent in &parents {
-            lines.extend(render_centered_dep_box(parent, inner_w, center, NERV_PURPLE, blocked_ids));
+            lines.extend(render_centered_dep_box(parent, inner_w, center, NERV_SOFT_GREEN, blocked_ids));
         }
     }
 
@@ -146,10 +145,10 @@ fn build_graph(
 
     lines.push(Line::raw(""));
     lines.push(spanline(
-        "  ──────────────────────────────────────".to_string(),
+        "  ─────────────────────────────────────".to_string(),
         dim_style(),
     ));
-    lines.push(spanline("  [v] toggle detail view".to_string(), dim_style()));
+    lines.push(spanline("  v toggle detail".to_string(), dim_style()));
     lines
 }
 
@@ -186,43 +185,47 @@ fn render_horiz_boxes(
         let st_lbl = format!("[{}]", status_label(st));
         let st_col = status_color(st);
 
-        // Row 0: ┌────────────────┐
+        // Row 0: ╭────────────────╮
+        let is_closed = dep_status(dep, blocked_ids) == "closed";
+        let box_dim = if is_closed { dim_style() } else { steel_style() };
         row0.push(Span::styled(
-            format!("┌{}┐", "─".repeat(dep_inner)),
-            dim_style(),
+            format!("╭{}╮", "─".repeat(dep_inner)),
+            box_dim,
         ));
 
         // Row 1: │ id [STATUS]   │
         let id_tag = format!(" {} {}", dep.id, st_lbl);
         let pad = dep_inner.saturating_sub(dw(&id_tag));
-        row1.push(Span::styled("│", dim_style()));
+        let id_style = if is_closed { dim_style() } else { default_style().add_modifier(Modifier::BOLD) };
+        row1.push(Span::styled("│", box_dim));
         row1.push(Span::styled(
             format!(" {}", dep.id),
-            default_style().add_modifier(Modifier::BOLD),
+            id_style,
         ));
-        row1.push(Span::styled(format!(" {}", st_lbl), default_style().fg(st_col)));
+        row1.push(Span::styled(format!(" {}", st_lbl), if is_closed { dim_style() } else { default_style().fg(st_col) }));
         row1.push(Span::raw(spaces(pad)));
-        row1.push(Span::styled("│", dim_style()));
+        row1.push(Span::styled("│", box_dim));
 
         // Row 2: │ title truncated │
         let title = dep.title.as_deref().unwrap_or("");
         let trunc = trunc_str(title, dep_inner.saturating_sub(2));
         let tpad = dep_inner.saturating_sub(dw(&trunc) + 1);
-        row2.push(Span::styled("│", dim_style()));
-        row2.push(Span::styled(format!(" {}", trunc), default_style().fg(NERV_WHITE)));
+        let title_style = if is_closed { dim_style() } else { content_style() };
+        row2.push(Span::styled("│", box_dim));
+        row2.push(Span::styled(format!(" {}", trunc), title_style));
         row2.push(Span::raw(spaces(tpad)));
-        row2.push(Span::styled("│", dim_style()));
+        row2.push(Span::styled("│", box_dim));
 
-        // Row 3: └────────┬───────┘
+        // Row 3: ╰────────┬───────╯
         let left_dashes = (dep_inner - 1) / 2;
         let right_dashes = dep_inner - 1 - left_dashes;
         row3.push(Span::styled(
             format!(
-                "└{}┬{}┘",
+                "╰{}┬{}╯",
                 "─".repeat(left_dashes),
                 "─".repeat(right_dashes)
             ),
-            dim_style(),
+            box_dim,
         ));
     }
 
@@ -414,37 +417,35 @@ fn render_centered_dep_box(
     let title_trunc = trunc_str(title, box_inner - 2);
     let title_pad = box_inner.saturating_sub(dw(&title_trunc) + 1);
 
-    let bst = default_style().fg(accent);
+    let is_closed = st == "closed";
+    let bst = if is_closed { dim_style() } else { default_style().fg(accent) };
+    let id_style = if is_closed { dim_style() } else { default_style().add_modifier(Modifier::BOLD) };
+    let title_style = if is_closed { dim_style() } else { content_style() };
+    let st_style = if is_closed { dim_style() } else { default_style().fg(st_col) };
 
     vec![
         Line::from(vec![
             Span::raw(bi.clone()),
-            Span::styled(format!("┌{}┐", "─".repeat(box_inner)), bst),
+            Span::styled(format!("╭{}╮", "─".repeat(box_inner)), bst),
         ]),
         Line::from(vec![
             Span::raw(bi.clone()),
             Span::styled("│", bst),
-            Span::styled(
-                format!(" {}", dep.id),
-                default_style().add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(" {}", st_lbl), default_style().fg(st_col)),
+            Span::styled(format!(" {}", dep.id), id_style),
+            Span::styled(format!(" {}", st_lbl), st_style),
             Span::raw(spaces(id_pad)),
             Span::styled("│", bst),
         ]),
         Line::from(vec![
             Span::raw(bi.clone()),
             Span::styled("│", bst),
-            Span::styled(
-                format!(" {}", title_trunc),
-                default_style().fg(NERV_WHITE),
-            ),
+            Span::styled(format!(" {}", title_trunc), title_style),
             Span::raw(spaces(title_pad)),
             Span::styled("│", bst),
         ]),
         Line::from(vec![
             Span::raw(bi),
-            Span::styled(format!("└{}┘", "─".repeat(box_inner)), bst),
+            Span::styled(format!("╰{}╯", "─".repeat(box_inner)), bst),
         ]),
     ]
 }

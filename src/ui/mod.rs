@@ -20,9 +20,9 @@ pub fn render(frame: &mut Frame, app: &App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // header
+            Constraint::Length(2), // header (content + bottom border)
             Constraint::Min(0),    // main panels
-            Constraint::Length(3), // status bar
+            Constraint::Length(2), // status bar (top border + content)
         ])
         .split(frame.area());
 
