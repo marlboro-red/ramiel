@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use tokio::process::Command;
 
-use crate::models::{Task, TaskDetail};
+use crate::models::{Comment, Task, TaskDetail};
 
 async fn run_bd(args: &[&str]) -> Result<String> {
     let output = Command::new("bd")
@@ -48,6 +48,20 @@ pub async fn list_all() -> Result<Vec<Task>> {
             .await
             .context("bd list failed")?,
     )
+}
+
+pub async fn get_comments(id: &str) -> Result<Vec<Comment>> {
+    let raw = run_bd(&["comments", id, "--json"])
+        .await
+        .with_context(|| format!("bd comments {} failed", id))?;
+    serde_json::from_str(&raw).context("failed to parse bd comments output as JSON")
+}
+
+pub async fn add_comment(id: &str, body: &str) -> Result<()> {
+    run_bd(&["comments", "add", id, "--body", body])
+        .await
+        .with_context(|| format!("bd comments add {} failed", id))?;
+    Ok(())
 }
 
 pub async fn get_detail(id: &str) -> Result<TaskDetail> {

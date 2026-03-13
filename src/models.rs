@@ -45,3 +45,12 @@ pub struct DepTask {
     pub priority: Option<i64>,
     pub dependency_type: String,
 }
+
+/// Comment from `bd comments <id> --json`
+#[allow(dead_code)]
+#[derive(Deserialize, Debug, Clone)]
+pub struct Comment {
+    pub author: Option<String>,
+    pub body: String,
+    pub created_at: Option<String>,
+}

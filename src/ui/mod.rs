@@ -1,3 +1,4 @@
+pub mod comments;
 pub mod detail;
 pub mod graph;
 pub mod header;
@@ -36,6 +37,7 @@ pub fn render(frame: &mut Frame, app: &App) {
     match app.view_mode {
         ViewMode::Detail => detail::render(frame, panels[1], app),
         ViewMode::Graph => graph::render(frame, panels[1], app),
+        ViewMode::Comments => comments::render(frame, panels[1], app),
     }
 
     status_bar::render(frame, chunks[2], app);
