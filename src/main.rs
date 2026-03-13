@@ -47,6 +47,9 @@ async fn main() -> Result<()> {
     // Initial data fetch
     app.trigger_refresh();
 
+    // Fetch all labels for autocomplete
+    app.fetch_all_labels();
+
     // Fetch current user for my-tasks filter
     {
         let tx = app.tx.clone();
@@ -118,6 +121,32 @@ async fn main() -> Result<()> {
                         KeyCode::Char(c) => {
                             app.comment_input.push(c);
                             app.comment_error = None;
+                        }
+                        _ => {}
+                    }
+                } else if app.label_input.is_some() {
+                    // Label input mode (add / remove-select / filter)
+                    match key.code {
+                        KeyCode::Esc => {
+                            app.label_input_cancel();
+                        }
+                        KeyCode::Enter => {
+                            app.label_input_submit();
+                        }
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            app.label_input_move_up();
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            app.label_input_move_down();
+                        }
+                        KeyCode::Tab => {
+                            app.label_input_tab_complete();
+                        }
+                        KeyCode::Backspace => {
+                            app.label_input_backspace();
+                        }
+                        KeyCode::Char(c) if !ctrl => {
+                            app.label_input_type(c);
                         }
                         _ => {}
                     }
@@ -388,6 +417,16 @@ async fn main() -> Result<()> {
                         }
                         KeyCode::Char('o') => {
                             app.initiate_action(PendingAction::Reopen);
+                        }
+                        // Label management
+                        KeyCode::Char('L') => {
+                            app.open_label_add();
+                        }
+                        KeyCode::Char('l') if ctrl => {
+                            app.open_label_remove();
+                        }
+                        KeyCode::Char('#') => {
+                            app.open_label_filter();
                         }
                         // Filter/sort controls
                         KeyCode::Char('s') => {

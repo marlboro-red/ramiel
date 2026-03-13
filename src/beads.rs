@@ -147,6 +147,27 @@ pub async fn get_detail(id: &str) -> Result<TaskDetail> {
         .ok_or_else(|| anyhow::anyhow!("bd show returned empty array for {}", id))
 }
 
+pub async fn list_all_labels() -> Result<Vec<String>> {
+    let raw = run_bd(&["label", "list-all", "--json"])
+        .await
+        .context("bd label list-all failed")?;
+    serde_json::from_str(&raw).context("failed to parse bd label list-all output as JSON")
+}
+
+pub async fn add_label(id: &str, label: &str) -> Result<()> {
+    run_bd(&["label", "add", id, label])
+        .await
+        .with_context(|| format!("bd label add {} {} failed", id, label))?;
+    Ok(())
+}
+
+pub async fn remove_label(id: &str, label: &str) -> Result<()> {
+    run_bd(&["label", "remove", id, label])
+        .await
+        .with_context(|| format!("bd label remove {} {} failed", id, label))?;
+    Ok(())
+}
+
 pub async fn create_task(
     title: &str,
     issue_type: &str,
