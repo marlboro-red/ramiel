@@ -1053,3 +1053,179 @@ a:hover {
 .row-pulse td {
   animation: row-pulse 1.5s ease-out;
 }
+
+/* ---- Action buttons (Claim / Close / Reopen) ---- */
+.action-buttons {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-left: auto;
+}
+
+.action-buttons.saving button {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.btn-claim {
+  border-color: var(--nerv-green);
+  color: var(--nerv-green);
+}
+
+.btn-claim:hover {
+  background: rgba(57, 255, 20, 0.1);
+}
+
+.btn-claim:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.btn-reopen {
+  border-color: var(--nerv-orange);
+  color: var(--nerv-orange);
+}
+
+.btn-reopen:hover {
+  background: rgba(255, 107, 0, 0.1);
+}
+
+/* ---- Editable title ---- */
+.editable-title {
+  cursor: text;
+  border-radius: 2px;
+  outline: none;
+  padding: 2px 4px;
+  margin-left: -4px;
+  transition: background 0.15s;
+}
+
+.editable-title:hover {
+  background: rgba(57, 255, 20, 0.04);
+}
+
+.editable-title[contenteditable="true"] {
+  background: rgba(57, 255, 20, 0.06);
+  outline: 1px solid var(--nerv-dim-green);
+}
+
+/* ---- Inline select / input ---- */
+.inline-select,
+.inline-input {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--nerv-white);
+  font-family: inherit;
+  font-size: 13px;
+  padding: 2px 4px;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+  max-width: 100%;
+}
+
+.inline-select:hover,
+.inline-input:hover {
+  border-color: var(--nerv-dim-green);
+  background: rgba(57, 255, 20, 0.04);
+}
+
+.inline-select:focus,
+.inline-input:focus {
+  border-color: var(--nerv-green);
+  background: rgba(57, 255, 20, 0.06);
+  outline: none;
+}
+
+.inline-select option {
+  background: var(--panel-bg);
+  color: var(--nerv-white);
+}
+
+.inline-input {
+  width: 100%;
+  cursor: text;
+}
+
+.inline-select:disabled,
+.inline-input:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ---- Edit icon button (✎ for description) ---- */
+.btn-edit-icon {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 2px 6px;
+  transition: color 0.15s;
+  line-height: 1;
+}
+
+.btn-edit-icon:hover {
+  color: var(--nerv-green);
+}
+
+/* ---- Flash animations (field save feedback) ---- */
+@keyframes flash-success {
+  0%   { background-color: rgba(57, 255, 20, 0.25); }
+  100% { background-color: transparent; }
+}
+
+@keyframes flash-error {
+  0%   { transform: translateX(0); }
+  20%  { transform: translateX(-4px); }
+  40%  { transform: translateX(4px); }
+  60%  { transform: translateX(-4px); }
+  80%  { transform: translateX(4px); }
+  100% { transform: translateX(0); }
+}
+
+.flash-success {
+  animation: flash-success 0.8s ease-out;
+}
+
+.flash-error {
+  animation: flash-error 0.4s ease-out;
+}
+
+/* ---- Toast notification ---- */
+.toast {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  background: var(--panel-bg);
+  border: 1px solid var(--nerv-dim-green);
+  color: var(--nerv-white);
+  font-size: 13px;
+  padding: 10px 16px;
+  border-radius: 2px;
+  z-index: 9999;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.2s, transform 0.2s;
+  pointer-events: none;
+}
+
+.toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.toast-success {
+  border-color: var(--nerv-green);
+  color: var(--nerv-green);
+}
+
+.toast-error {
+  border-color: var(--nerv-red);
+  color: var(--nerv-red);
+}
+
+.toast-info {
+  border-color: var(--nerv-dim-green);
+  color: var(--text-muted);
+}
