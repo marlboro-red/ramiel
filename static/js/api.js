@@ -1,0 +1,91 @@
+/**
+ * API client for bdview-web backend.
+ */
+const API = (() => {
+  const BASE = '/api';
+
+  async function request(path, options = {}) {
+    const res = await fetch(BASE + path, options);
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body.error) msg = body.error;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    return res.json();
+  }
+
+  return {
+    /** GET /api/tasks?status=...&label=... */
+    getTasks(status, label) {
+      const params = new URLSearchParams();
+      if (status) params.set('status', status);
+      if (label) params.set('label', label);
+      const qs = params.toString();
+      return request('/tasks' + (qs ? '?' + qs : ''));
+    },
+
+    /** GET /api/tasks/ready */
+    getReadyTasks() {
+      return request('/tasks/ready');
+    },
+
+    /** GET /api/tasks/blocked */
+    getBlockedTasks() {
+      return request('/tasks/blocked');
+    },
+
+    /** GET /api/tasks/:id */
+    getTask(id) {
+      return request(`/tasks/${encodeURIComponent(id)}`);
+    },
+
+    /** GET /api/search?q=... */
+    search(q) {
+      return request(`/search?q=${encodeURIComponent(q)}`);
+    },
+
+    /** GET /api/query?q=... */
+    query(q) {
+      return request(`/query?q=${encodeURIComponent(q)}`);
+    },
+
+    /** GET /api/labels */
+    getLabels() {
+      return request('/labels');
+    },
+
+    /** POST /api/tasks/:id/labels */
+    addLabel(id, label) {
+      return request(`/tasks/${encodeURIComponent(id)}/labels`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label }),
+      });
+    },
+
+    /** DELETE /api/tasks/:id/labels/:label */
+    removeLabel(id, label) {
+      return request(
+        `/tasks/${encodeURIComponent(id)}/labels/${encodeURIComponent(label)}`,
+        { method: 'DELETE' }
+      );
+    },
+
+    /** GET /api/tasks/:id/comments */
+    getComments(id) {
+      return request(`/tasks/${encodeURIComponent(id)}/comments`);
+    },
+
+    /** POST /api/tasks/:id/comments */
+    addComment(id, body) {
+      return request(`/tasks/${encodeURIComponent(id)}/comments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body }),
+      });
+    },
+  };
+})();
