@@ -5,8 +5,8 @@
  *   /#/tasks?status=...   → TaskListView with status filter
  *   /#/tasks?q=...        → TaskListView with search results
  *   /#/tasks/:id          → TaskDetailView
- *   /#/graph              → GraphView (full)
- *   /#/graph/:id          → GraphView (centered on id)
+ *   /#/graph              → GraphView (full project graph)
+ *   /#/graph/:id          → GraphView (centered on task)
  *   /#/dashboard          → DashboardView
  *   /#/query              → QueryView
  */

@@ -224,25 +224,8 @@ pub async fn dep_cycles(dir: &str) -> Result<serde_json::Value> {
 
 // ── Graph ─────────────────────────────────────────────────────────────────────
 
-/// Return the self-contained D3.js HTML page for the full graph or a specific issue.
-pub async fn graph_html(dir: &str, id: Option<&str>) -> Result<String> {
-    let raw = match id {
-        Some(id) => run_bd(dir, &["graph", id, "--html"]).await?,
-        None     => run_bd(dir, &["graph", "--all", "--html"]).await?,
-    };
-    Ok(raw)
-}
-
-/// Return Graphviz DOT format for the full graph or a specific issue.
-pub async fn graph_dot(dir: &str, id: Option<&str>) -> Result<String> {
-    let raw = match id {
-        Some(id) => run_bd(dir, &["graph", id, "--dot"]).await?,
-        None     => run_bd(dir, &["graph", "--all", "--dot"]).await?,
-    };
-    Ok(raw)
-}
-
-#[derive(serde::Serialize)]
+/// Graph node for JSON API response
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct GraphNode {
     pub id: String,
     pub title: String,
@@ -251,22 +234,181 @@ pub struct GraphNode {
     #[serde(rename = "type")]
     pub issue_type: Option<String>,
     pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_center: Option<bool>,
 }
 
-#[derive(serde::Serialize)]
+/// Graph edge for JSON API response
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct GraphEdge {
     pub source: String,
     pub target: String,
     #[serde(rename = "type")]
-    pub edge_type: String,
+    pub dep_type: String,
 }
 
-#[derive(serde::Serialize)]
+/// Full graph data response
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct GraphData {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
+}
+
+/// Build full project graph: all tasks as nodes, parent-child edges from task.parent field.
+pub async fn build_full_graph(dir: &str) -> Result<GraphData> {
+    let tasks = list_tasks(dir, None, None).await?;
+
+    let nodes = tasks
+        .iter()
+        .map(|t| GraphNode {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            status: t.status.clone(),
+            priority: t.priority,
+            issue_type: t.issue_type.clone(),
+            parent: t.parent.clone(),
+            is_center: None,
+        })
+        .collect();
+
+    let edges = tasks
+        .iter()
+        .filter_map(|t| {
+            t.parent.as_ref().map(|parent| GraphEdge {
+                source: parent.clone(),
+                target: t.id.clone(),
+                dep_type: "parent-child".to_string(),
+            })
+        })
+        .collect();
+
+    Ok(GraphData {
+        nodes,
+        edges,
+        center: None,
+        depth: None,
+    })
+}
+
+/// Build centered graph for a task: BFS up to `depth` hops.
+/// depth=0 means unlimited (capped at 3 internally).
+pub async fn build_centered_graph(
+    dir: &str,
+    id: &str,
+    depth: u32,
+    direction: &str,
+) -> Result<GraphData> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let max_depth = if depth == 0 { 3 } else { depth.min(3) };
+    let mut nodes: HashMap<String, GraphNode> = HashMap::new();
+    let mut edges: Vec<GraphEdge> = Vec::new();
+    let mut edge_keys: HashSet<(String, String, String)> = HashSet::new();
+    let mut queue: VecDeque<(String, u32)> = VecDeque::new();
+    let mut visited: HashSet<String> = HashSet::new();
+
+    queue.push_back((id.to_string(), 0));
+
+    while let Some((current_id, current_depth)) = queue.pop_front() {
+        if visited.contains(&current_id) {
+            continue;
+        }
+        visited.insert(current_id.clone());
+
+        let detail = match get_detail(dir, &current_id).await {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+
+        let is_center = current_id == id;
+        nodes.insert(
+            current_id.clone(),
+            GraphNode {
+                id: detail.id.clone(),
+                title: detail.title.clone(),
+                status: detail.status.clone(),
+                priority: detail.priority,
+                issue_type: detail.issue_type.clone(),
+                parent: detail.parent.clone(),
+                is_center: if is_center { Some(true) } else { None },
+            },
+        );
+
+        // Parent-child edge
+        if let Some(ref parent_id) = detail.parent {
+            if direction == "up" || direction == "both" {
+                let key = (parent_id.clone(), current_id.clone(), "parent-child".to_string());
+                if edge_keys.insert(key) {
+                    edges.push(GraphEdge {
+                        source: parent_id.clone(),
+                        target: current_id.clone(),
+                        dep_type: "parent-child".to_string(),
+                    });
+                }
+                if !visited.contains(parent_id) && current_depth < max_depth {
+                    queue.push_back((parent_id.clone(), current_depth + 1));
+                }
+            }
+        }
+
+        // Dep edges from dependencies field
+        if let Some(deps) = detail.dependencies {
+            for dep in deps {
+                // In TaskDetail.dependencies:
+                // "parent-child" = dep.id is parent of current
+                // "blocks" = dep.id blocks current
+                // Both: source = dep.id, target = current_id
+                let (src, tgt) = (dep.id.clone(), current_id.clone());
+                let dir_ok = match direction {
+                    "up" => true,   // dep → center is "up" direction
+                    "down" => false, // dependencies come FROM others, not going down
+                    _ => true,
+                };
+                if dir_ok {
+                    let key = (src.clone(), tgt.clone(), dep.dependency_type.clone());
+                    if edge_keys.insert(key) {
+                        edges.push(GraphEdge {
+                            source: src.clone(),
+                            target: tgt.clone(),
+                            dep_type: dep.dependency_type.clone(),
+                        });
+                    }
+                    if !nodes.contains_key(&dep.id) && !visited.contains(&dep.id) {
+                        // Add minimal node for dep (will be enriched if visited)
+                        nodes.insert(
+                            dep.id.clone(),
+                            GraphNode {
+                                id: dep.id.clone(),
+                                title: dep.title.clone().unwrap_or_else(|| dep.id.clone()),
+                                status: dep
+                                    .status
+                                    .clone()
+                                    .unwrap_or_else(|| "unknown".to_string()),
+                                priority: dep.priority,
+                                issue_type: None,
+                                parent: None,
+                                is_center: None,
+                            },
+                        );
+                        if current_depth < max_depth {
+                            queue.push_back((dep.id.clone(), current_depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(GraphData {
+        nodes: nodes.into_values().collect(),
+        edges,
+        center: Some(id.to_string()),
+        depth: Some(max_depth),
+    })
 }
 
 /// Build structured graph JSON from task list + DOT edge parsing.
@@ -298,7 +440,7 @@ pub async fn graph_json(dir: &str, id: Option<&str>) -> Result<GraphData> {
             }
 
             // Determine edge type from label attribute
-            let edge_type = if line.contains("label=\"blocks\"") {
+            let dep_type = if line.contains("label=\"blocks\"") {
                 "blocks"
             } else if line.contains("label=\"parent") || line.contains("label=\"child") {
                 "parent-child"
@@ -306,12 +448,12 @@ pub async fn graph_json(dir: &str, id: Option<&str>) -> Result<GraphData> {
                 "related"
             };
 
-            let key = format!("{}:{}->{}", edge_type, left, target);
+            let key = format!("{}:{}->{}", dep_type, left, target);
             if edge_ids.insert(key) {
                 edges.push(GraphEdge {
                     source: left.to_string(),
                     target: target.to_string(),
-                    edge_type: edge_type.to_string(),
+                    dep_type: dep_type.to_string(),
                 });
                 edge_ids.insert(format!("node:{}", left));
                 edge_ids.insert(format!("node:{}", target));
@@ -327,7 +469,7 @@ pub async fn graph_json(dir: &str, id: Option<&str>) -> Result<GraphData> {
                 edges.push(GraphEdge {
                     source: parent.clone(),
                     target: t.id.clone(),
-                    edge_type: "parent-child".to_string(),
+                    dep_type: "parent-child".to_string(),
                 });
             }
         }
@@ -353,6 +495,7 @@ pub async fn graph_json(dir: &str, id: Option<&str>) -> Result<GraphData> {
             priority: t.priority,
             issue_type: t.issue_type,
             parent: t.parent,
+            is_center: None,
         })
         .collect();
 
@@ -360,7 +503,32 @@ pub async fn graph_json(dir: &str, id: Option<&str>) -> Result<GraphData> {
         nodes,
         edges,
         center: id.map(|s| s.to_string()),
+        depth: None,
     })
+}
+
+/// Return the self-contained D3.js HTML page for the full graph or a specific issue.
+pub async fn graph_html(dir: &str, id: Option<&str>) -> Result<String> {
+    let mut args = vec!["graph"];
+    if let Some(id) = id {
+        args.push(id);
+    } else {
+        args.push("--all");
+    }
+    args.push("--html");
+    run_bd(dir, &args).await
+}
+
+/// Return Graphviz DOT format for the full graph or a specific issue.
+pub async fn graph_dot(dir: &str, id: Option<&str>) -> Result<String> {
+    let mut args = vec!["graph"];
+    if let Some(id) = id {
+        args.push(id);
+    } else {
+        args.push("--all");
+    }
+    args.push("--dot");
+    run_bd(dir, &args).await
 }
 
 // ── Task CRUD ─────────────────────────────────────────────────────────────────

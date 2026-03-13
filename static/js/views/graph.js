@@ -1,311 +1,528 @@
-/** Graph view — D3.js force-directed dependency graph (bdview-ckk.10) */
-
+/**
+ * Interactive dependency graph view — D3.js force-directed + iframe embed.
+ * Routes:
+ *   /#/graph      → full project graph
+ *   /#/graph/:id  → centered on a specific task
+ *
+ * Two display modes:
+ *   D3   — custom force-directed SVG graph (default)
+ *   EMBED — bd graph --html embedded in an iframe
+ */
 const GraphView = (() => {
-    const D3_CDN = 'https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js';
+  /* ── Color palette ──────────────────────────────────────────────────────── */
+  const STATUS_COLORS = {
+    open:        '#39FF14',
+    ready:       '#39FF14',
+    in_progress: '#FFB800',
+    blocked:     '#FF2020',
+    closed:      '#1A5C0A',
+    deferred:    '#C800FF',
+    unknown:     '#4A7050',
+  };
+  const STATUS_ICONS = {
+    open:        '◇',
+    ready:       '◇',
+    in_progress: '◆',
+    blocked:     '▬',
+    closed:      '■',
+    deferred:    '◈',
+    unknown:     '?',
+  };
+  const EDGE_COLORS = {
+    'parent-child': '#1A5C0A',
+    'blocks':       '#FF2020',
+    'tracks':       '#FFB800',
+    'related':      '#39FF14',
+    'caused-by':    '#FF6B00',
+    'validates':    '#C800FF',
+    'supersedes':   '#4488FF',
+  };
+  const EDGE_COLOR_DEFAULT = '#2A5030';
 
-    const STATUS_COLORS = {
-        open:        'var(--nerv-dim-green)',
-        in_progress: 'var(--nerv-amber)',
-        blocked:     'var(--nerv-red)',
-        closed:      'var(--nerv-purple)',
-        deferred:    '#888',
+  /* ── State ──────────────────────────────────────────────────────────────── */
+  let currentId        = null;
+  let currentDepth     = 2;
+  let currentDirection = 'both';
+  let currentLayout    = 'force';   // 'force' | 'tree'
+  let currentMode      = 'd3';      // 'd3' | 'iframe'
+  let simulation       = null;
+  let zoomBehavior     = null;
+  let graphData        = null;
+
+  /* ── Public render entry point ──────────────────────────────────────────── */
+  async function render(container, id) {
+    currentId = id || null;
+    container.innerHTML = buildShell(id);
+    bindControls(container);
+
+    // Load D3 lazily from CDN if not yet available
+    if (!window.d3) {
+      setStatus('Loading D3.js…');
+      try {
+        await loadD3();
+      } catch (_) {
+        setStatus('Failed to load D3.js. Check network.', true);
+        return;
+      }
+    }
+    await loadAndRender();
+  }
+
+  /* ── HTML shell ─────────────────────────────────────────────────────────── */
+  function buildShell(id) {
+    const depthControls = id ? `
+      <div class="control-group">
+        <label>DEPTH</label>
+        <button class="btn btn-xs" data-ctrl="depth" data-val="1">1</button>
+        <button class="btn btn-xs active" data-ctrl="depth" data-val="2">2</button>
+        <button class="btn btn-xs" data-ctrl="depth" data-val="3">3</button>
+        <button class="btn btn-xs" data-ctrl="depth" data-val="0">ALL</button>
+      </div>
+      <div class="control-group">
+        <label>DIR</label>
+        <button class="btn btn-xs" data-ctrl="direction" data-val="up">UP</button>
+        <button class="btn btn-xs active" data-ctrl="direction" data-val="both">BOTH</button>
+        <button class="btn btn-xs" data-ctrl="direction" data-val="down">DOWN</button>
+      </div>` : '';
+
+    return `
+      <div class="graph-page">
+        <div class="graph-header">
+          <h2 class="page-title">
+            GRAPH${id ? ' — <span class="graph-center-id">' + escHtml(id) + '</span>' : ''}
+          </h2>
+          <div class="graph-controls">
+            <div class="control-group">
+              <label>MODE</label>
+              <button class="btn btn-xs active" data-ctrl="mode" data-val="d3">D3</button>
+              <button class="btn btn-xs" data-ctrl="mode" data-val="iframe">EMBED</button>
+            </div>
+            <div class="control-group" id="ctrl-layout">
+              <label>LAYOUT</label>
+              <button class="btn btn-xs active" data-ctrl="layout" data-val="force">FORCE</button>
+              <button class="btn btn-xs" data-ctrl="layout" data-val="tree">TREE</button>
+            </div>
+            ${depthControls}
+            <div class="control-group">
+              <label>STATUS</label>
+              <button class="btn btn-xs active" data-ctrl="status-filter" data-val="all">ALL</button>
+              <button class="btn btn-xs" data-ctrl="status-filter" data-val="open">OPEN</button>
+              <button class="btn btn-xs" data-ctrl="status-filter" data-val="in_progress">PROG</button>
+              <button class="btn btn-xs" data-ctrl="status-filter" data-val="blocked">BLKD</button>
+              <button class="btn btn-xs" data-ctrl="status-filter" data-val="closed">CLSD</button>
+            </div>
+            <button class="btn btn-xs" id="btn-reset-zoom" title="Reset zoom">⊙ RESET</button>
+            <button class="btn btn-xs" id="btn-fullscreen" title="Toggle fullscreen">⛶</button>
+          </div>
+        </div>
+
+        <div class="graph-body">
+          <div class="graph-container" id="graph-container">
+            <div id="graph-status" class="graph-status-msg">Initializing…</div>
+            <svg id="graph-svg" style="display:none; width:100%; height:100%;"></svg>
+            <iframe id="graph-iframe"
+              style="display:none; width:100%; height:100%; border:none;"
+              sandbox="allow-scripts allow-same-origin">
+            </iframe>
+          </div>
+
+          <!-- Legend -->
+          <div class="graph-legend" id="graph-legend">
+            <div class="legend-section">STATUS</div>
+            ${Object.entries(STATUS_ICONS)
+                .filter(([s]) => !['ready', 'unknown'].includes(s))
+                .map(([s, icon]) =>
+                  `<div class="legend-row">
+                    <span style="color:${STATUS_COLORS[s]}">${icon}</span>
+                    <span>${s.replace('_', ' ')}</span>
+                  </div>`)
+                .join('')}
+            <div class="legend-section" style="margin-top:8px">EDGES</div>
+            ${Object.entries(EDGE_COLORS).map(([t, c]) =>
+                `<div class="legend-row">
+                  <span style="color:${c}">→</span>
+                  <span>${t}</span>
+                </div>`)
+              .join('')}
+          </div>
+        </div>
+
+        <!-- Info panel (shown on node click) -->
+        <div class="graph-info-panel" id="graph-info-panel" style="display:none"></div>
+      </div>`;
+  }
+
+  /* ── Control binding ────────────────────────────────────────────────────── */
+  function bindControls(container) {
+    container.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-ctrl]');
+      if (!btn) return;
+      const ctrl = btn.dataset.ctrl;
+      const val  = btn.dataset.val;
+
+      // Toggle active within the group
+      const group = btn.closest('.control-group');
+      if (group) {
+        group.querySelectorAll('[data-ctrl]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      }
+
+      switch (ctrl) {
+        case 'mode':          switchMode(val); break;
+        case 'layout':        currentLayout = val; if (graphData) renderD3Graph(graphData); break;
+        case 'depth':         currentDepth = parseInt(val); loadAndRender(); break;
+        case 'direction':     currentDirection = val; loadAndRender(); break;
+        case 'status-filter': if (graphData) renderD3Graph(graphData); break;
+      }
+    });
+
+    document.getElementById('btn-reset-zoom')
+      ?.addEventListener('click', resetZoom);
+    document.getElementById('btn-fullscreen')
+      ?.addEventListener('click', toggleFullscreen);
+  }
+
+  function switchMode(mode) {
+    currentMode = mode;
+    const svgEl    = document.getElementById('graph-svg');
+    const iframeEl = document.getElementById('graph-iframe');
+    const ctrlLayout = document.getElementById('ctrl-layout');
+
+    if (mode === 'iframe') {
+      if (svgEl)    svgEl.style.display = 'none';
+      if (ctrlLayout) ctrlLayout.style.display = 'none';
+      if (iframeEl) {
+        iframeEl.style.display = 'block';
+        const url = currentId
+          ? `/api/graph/${encodeURIComponent(currentId)}?format=html`
+          : '/api/graph?format=html';
+        iframeEl.src = url;
+      }
+      hideInfoPanel();
+    } else {
+      if (iframeEl) { iframeEl.style.display = 'none'; iframeEl.src = ''; }
+      if (ctrlLayout) ctrlLayout.style.display = '';
+      if (graphData) renderD3Graph(graphData);
+    }
+  }
+
+  /* ── D3 loading ─────────────────────────────────────────────────────────── */
+  function loadD3() {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'https://d3js.org/d3.v7.min.js';
+      s.onload  = resolve;
+      s.onerror = reject;
+      document.head.appendChild(s);
+    });
+  }
+
+  /* ── Data loading ───────────────────────────────────────────────────────── */
+  async function loadAndRender() {
+    if (currentMode === 'iframe') return; // iframe fetches itself
+    setStatus('Loading graph data…');
+    try {
+      const data = currentId
+        ? await API.getGraph(currentId, currentDepth, currentDirection)
+        : await API.getFullGraph();
+      graphData = data;
+      setStatus('');
+      renderD3Graph(data);
+    } catch (err) {
+      setStatus('Error: ' + err.message, true);
+    }
+  }
+
+  /* ── D3 rendering ───────────────────────────────────────────────────────── */
+  function getStatusFilter() {
+    const btn = document.querySelector('[data-ctrl="status-filter"].active');
+    return btn ? btn.dataset.val : 'all';
+  }
+
+  function filterData(data) {
+    const f = getStatusFilter();
+    if (f === 'all') return data;
+    const allowed = new Set(data.nodes.filter(n => n.status === f).map(n => n.id));
+    return {
+      ...data,
+      nodes: data.nodes.filter(n => allowed.has(n.id)),
+      edges: data.edges.filter(e => allowed.has(edgeId(e, 'source')) && allowed.has(edgeId(e, 'target'))),
     };
-    const STATUS_ICONS = {
-        open: '◇', in_progress: '◆', blocked: '▬', closed: '■', deferred: '○',
-    };
-    const PRIORITY_COLORS = [
-        'var(--nerv-red)',    // P0
-        'var(--nerv-orange)', // P1
-        'var(--nerv-amber)',  // P2
-        'var(--nerv-dim-green)', // P3
-        '#555',              // P4
-    ];
-    const EDGE_COLORS = {
-        'blocks':       'var(--nerv-red)',
-        'parent-child': 'var(--nerv-orange)',
-        'related':      'var(--nerv-dim-green)',
-    };
+  }
 
-    function esc(s) {
-        return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  function edgeId(e, side) {
+    const v = e[side];
+    return typeof v === 'object' ? v.id : v;
+  }
+
+  function renderD3Graph(rawData) {
+    const data = filterData(rawData);
+    if (currentMode !== 'd3') return;
+
+    const svgEl = document.getElementById('graph-svg');
+    if (!svgEl || !window.d3) return;
+    svgEl.style.display = 'block';
+
+    const container = document.getElementById('graph-container');
+    const W = container?.clientWidth  || 900;
+    const H = container?.clientHeight || 580;
+
+    if (simulation) { simulation.stop(); simulation = null; }
+
+    const svgSel = d3.select(svgEl).attr('width', W).attr('height', H);
+    svgSel.selectAll('*').remove();
+
+    if (data.nodes.length === 0) {
+      svgSel.append('text')
+        .attr('x', W / 2).attr('y', H / 2)
+        .attr('text-anchor', 'middle')
+        .attr('fill', '#4A7050').attr('font-family', 'monospace')
+        .text('No tasks match the current filter');
+      return;
     }
 
-    function loadD3() {
-        return new Promise((resolve, reject) => {
-            if (window.d3) { resolve(window.d3); return; }
-            const s = document.createElement('script');
-            s.src = D3_CDN;
-            s.onload  = () => resolve(window.d3);
-            s.onerror = () => reject(new Error('Failed to load D3'));
-            document.head.appendChild(s);
-        });
+    // Arrowhead markers
+    const defs = svgSel.append('defs');
+    const allEdgeTypes = ['parent-child','blocks','tracks','related','caused-by','validates','supersedes','default'];
+    allEdgeTypes.forEach(t => {
+      const color = EDGE_COLORS[t] || EDGE_COLOR_DEFAULT;
+      defs.append('marker')
+        .attr('id', `arr-${t.replace(/[^a-z0-9]/g, '-')}`)
+        .attr('viewBox', '0 -5 10 10')
+        .attr('refX', 32).attr('refY', 0)
+        .attr('markerWidth', 6).attr('markerHeight', 6)
+        .attr('orient', 'auto')
+        .append('path').attr('d', 'M0,-5L10,0L0,5').attr('fill', color);
+    });
+
+    // Zoom
+    zoomBehavior = d3.zoom().scaleExtent([0.05, 5])
+      .on('zoom', ev => g.attr('transform', ev.transform));
+    svgSel.call(zoomBehavior);
+
+    const g = svgSel.append('g');
+
+    if (currentLayout === 'tree' && data.center) {
+      renderTreeLayout(svgSel, g, data, W, H);
+    } else {
+      renderForceLayout(svgSel, g, data, W, H);
+    }
+  }
+
+  /* ── Force layout ───────────────────────────────────────────────────────── */
+  function renderForceLayout(svgSel, g, data, W, H) {
+    const NW = 144, NH = 44;
+
+    // Normalise edge source/target to IDs for d3
+    const links = data.edges.map(e => ({
+      source: edgeId(e, 'source'),
+      target: edgeId(e, 'target'),
+      type:   e.type || e.dep_type || 'default',
+    }));
+
+    const nodesCopy = data.nodes.map(n => ({ ...n }));
+
+    simulation = d3.forceSimulation(nodesCopy)
+      .force('link',      d3.forceLink(links).id(d => d.id).distance(120))
+      .force('charge',    d3.forceManyBody().strength(-300))
+      .force('collision', d3.forceCollide().radius(80))
+      .force('center',    d3.forceCenter(W / 2, H / 2));
+
+    // Links
+    const linkSel = g.append('g').selectAll('line')
+      .data(links).join('line')
+      .attr('stroke',         d => EDGE_COLORS[d.type] || EDGE_COLOR_DEFAULT)
+      .attr('stroke-width',   1.5)
+      .attr('stroke-opacity', 0.75)
+      .attr('marker-end',     d => `url(#arr-${(d.type || 'default').replace(/[^a-z0-9]/g, '-')})`);
+
+    // Node groups
+    const nodeSel = g.append('g').selectAll('g')
+      .data(nodesCopy).join('g')
+      .attr('class', 'graph-node')
+      .style('cursor', 'pointer')
+      .call(d3.drag()
+        .on('start', (ev, d) => { if (!ev.active) simulation.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
+        .on('drag',  (ev, d) => { d.fx = ev.x; d.fy = ev.y; })
+        .on('end',   (ev, d) => { if (!ev.active) simulation.alphaTarget(0); d.fx = null; d.fy = null; }))
+      .on('click',   (ev, d) => { ev.stopPropagation(); showInfoPanel(d); })
+      .on('dblclick',(ev, d) => { ev.stopPropagation(); Router.navigate(`/tasks/${encodeURIComponent(d.id)}`); });
+
+    attachNodeShapes(nodeSel, data.center, NW, NH);
+
+    simulation.on('tick', () => {
+      linkSel
+        .attr('x1', d => d.source.x).attr('y1', d => d.source.y)
+        .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
+      nodeSel.attr('transform', d => `translate(${d.x},${d.y})`);
+    });
+
+    svgSel.on('click', () => hideInfoPanel());
+  }
+
+  /* ── Tree layout ────────────────────────────────────────────────────────── */
+  function renderTreeLayout(svgSel, g, data, W, H) {
+    const NW = 144, NH = 44;
+    const center = data.center;
+    const nodeMap = new Map(data.nodes.map(n => [n.id, n]));
+
+    // Build child → parent adjacency from edges
+    const childrenOf = new Map(data.nodes.map(n => [n.id, []]));
+    data.edges.forEach(e => {
+      const src = edgeId(e, 'source');
+      const tgt = edgeId(e, 'target');
+      if (childrenOf.has(src)) childrenOf.get(src).push(tgt);
+    });
+
+    function makeTree(id, seen = new Set()) {
+      if (seen.has(id)) return null;
+      seen.add(id);
+      const n = nodeMap.get(id);
+      if (!n) return null;
+      const ch = (childrenOf.get(id) || []).map(c => makeTree(c, seen)).filter(Boolean);
+      return { ...n, children: ch.length ? ch : undefined };
     }
 
-    function renderControls(el, centerId, currentFilters) {
-        const statusOpts = ['all','open','in_progress','blocked','closed','deferred']
-            .map(s => `<option value="${s}" ${currentFilters.status===s?'selected':''}>${s}</option>`)
-            .join('');
+    const hier = makeTree(center);
+    if (!hier) { renderForceLayout(svgSel, g, data, W, H); return; }
 
-        return `
-            <div style="display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;margin-bottom:.75rem">
-                <span style="color:var(--nerv-dim-green);font-size:var(--font-size-sm)">// GRAPH</span>
-                ${centerId ? `<span style="color:var(--nerv-orange);font-size:var(--font-size-sm)">centered: ${esc(centerId)}</span>` : ''}
-                <div style="display:flex;gap:.5rem;align-items:center">
-                    <label style="color:var(--nerv-dim-green);font-size:var(--font-size-sm)">status:</label>
-                    <select id="graph-status-filter" class="filter-select" style="font-size:var(--font-size-sm)">${statusOpts}</select>
-                </div>
-                <button class="btn" id="graph-reset-zoom" style="font-size:var(--font-size-sm)">Reset Zoom</button>
-                <button class="btn" id="graph-fullscreen" style="font-size:var(--font-size-sm)">⛶ Fullscreen</button>
-                ${centerId ? `<a href="#/graph" class="btn" style="font-size:var(--font-size-sm)">Full Graph</a>` : ''}
-            </div>
-        `;
+    const root = d3.hierarchy(hier);
+    d3.tree().nodeSize([NW + 16, NH + 54])(root);
+
+    const ns = root.descendants();
+    const dx = W / 2 - d3.mean(ns, d => d.x);
+    const dy = NH / 2 + 40 - d3.min(ns, d => d.y);
+
+    // Edges
+    g.append('g').selectAll('path').data(root.links()).join('path')
+      .attr('fill', 'none')
+      .attr('stroke', EDGE_COLORS['parent-child'])
+      .attr('stroke-width', 1.5)
+      .attr('d', d3.linkVertical().x(d => d.x + dx).y(d => d.y + dy));
+
+    // Nodes
+    const nodeSel = g.append('g').selectAll('g').data(ns).join('g')
+      .attr('class', 'graph-node')
+      .attr('transform', d => `translate(${d.x + dx},${d.y + dy})`)
+      .style('cursor', 'pointer')
+      .on('click',    (ev, d) => { ev.stopPropagation(); showInfoPanel(d.data); })
+      .on('dblclick', (ev, d) => { ev.stopPropagation(); Router.navigate(`/tasks/${encodeURIComponent(d.data.id)}`); });
+
+    attachNodeShapes(nodeSel, center, NW, NH, true /* tree mode: use d.data */);
+
+    svgSel.on('click', () => hideInfoPanel());
+  }
+
+  /* ── Shared node shape renderer ─────────────────────────────────────────── */
+  function attachNodeShapes(sel, centerId, NW, NH, treeMode = false) {
+    const D = d => treeMode ? d.data : d;
+
+    sel.append('rect')
+      .attr('x', -NW / 2).attr('y', -NH / 2)
+      .attr('width', NW).attr('height', NH).attr('rx', 2)
+      .attr('fill',         d => D(d).id === centerId ? '#162816' : '#0d150d')
+      .attr('stroke',       d => STATUS_COLORS[D(d).status] || STATUS_COLORS.unknown)
+      .attr('stroke-width', d => D(d).id === centerId ? 2.5 : 1.5);
+
+    // Status icon
+    sel.append('text')
+      .attr('x', -NW / 2 + 7).attr('y', -7)
+      .attr('fill', d => STATUS_COLORS[D(d).status] || STATUS_COLORS.unknown)
+      .attr('font-size', '10px').attr('font-family', 'monospace')
+      .text(d => STATUS_ICONS[D(d).status] || STATUS_ICONS.unknown);
+
+    // ID (orange)
+    sel.append('text')
+      .attr('x', -NW / 2 + 20).attr('y', -7)
+      .attr('fill', '#FF6B00')
+      .attr('font-size', '10px').attr('font-family', 'monospace').attr('font-weight', 'bold')
+      .text(d => {
+        const id = D(d).id;
+        return id.length > 14 ? '…' + id.slice(-13) : id;
+      });
+
+    // Priority badge (right edge)
+    sel.append('text')
+      .attr('x', NW / 2 - 5).attr('y', -7)
+      .attr('text-anchor', 'end')
+      .attr('fill', '#4A7050').attr('font-size', '9px').attr('font-family', 'monospace')
+      .text(d => D(d).priority != null ? `P${D(d).priority}` : '');
+
+    // Title (white, truncated)
+    sel.append('text')
+      .attr('x', -NW / 2 + 7).attr('y', 9)
+      .attr('fill', '#E8FFE8').attr('font-size', '9px').attr('font-family', 'monospace')
+      .text(d => {
+        const t = D(d).title || '';
+        return t.length > 20 ? t.slice(0, 19) + '…' : t;
+      });
+
+    // Type label (bottom right, dim)
+    sel.append('text')
+      .attr('x', NW / 2 - 5).attr('y', 9)
+      .attr('text-anchor', 'end')
+      .attr('fill', '#2A5030').attr('font-size', '8px').attr('font-family', 'monospace')
+      .text(d => {
+        const tp = D(d).type || D(d).issue_type || '';
+        return tp.length > 6 ? tp.slice(0, 5) + '…' : tp;
+      });
+  }
+
+  /* ── Info panel ─────────────────────────────────────────────────────────── */
+  function showInfoPanel(node) {
+    const panel = document.getElementById('graph-info-panel');
+    if (!panel) return;
+    const sc = STATUS_COLORS[node.status] || STATUS_COLORS.unknown;
+    const si = STATUS_ICONS[node.status]  || STATUS_ICONS.unknown;
+    panel.innerHTML = `
+      <div class="info-row">
+        <span class="info-status" style="color:${sc}">${si} ${node.status || 'unknown'}</span>
+        <span class="info-id">${escHtml(node.id)}</span>
+        ${node.priority != null ? `<span class="badge-priority p${node.priority}">P${node.priority}</span>` : ''}
+        ${node.type || node.issue_type ? `<span class="issue-type-badge">${node.type || node.issue_type}</span>` : ''}
+        <a class="btn btn-xs" href="#/tasks/${encodeURIComponent(node.id)}">Open →</a>
+      </div>
+      <div class="info-title">${escHtml(node.title || node.id)}</div>`;
+    panel.style.display = 'block';
+  }
+
+  function hideInfoPanel() {
+    const p = document.getElementById('graph-info-panel');
+    if (p) p.style.display = 'none';
+  }
+
+  /* ── Zoom / fullscreen helpers ──────────────────────────────────────────── */
+  function resetZoom() {
+    const svgEl = document.getElementById('graph-svg');
+    if (svgEl && window.d3 && zoomBehavior) {
+      d3.select(svgEl).transition().duration(300).call(zoomBehavior.transform, d3.zoomIdentity);
     }
+  }
 
-    function renderLegend() {
-        const statuses = Object.entries(STATUS_ICONS).map(([s, icon]) =>
-            `<span style="color:${STATUS_COLORS[s]};font-size:var(--font-size-sm)">${icon} ${s}</span>`
-        ).join(' ');
-        const edges = Object.entries(EDGE_COLORS).map(([t, c]) =>
-            `<span style="font-size:var(--font-size-sm)"><span style="color:${c}">──</span> ${t}</span>`
-        ).join(' ');
-        return `
-            <div style="margin-top:.5rem;display:flex;flex-wrap:wrap;gap:.75rem">
-                ${statuses}
-                <span style="color:var(--nerv-dim-green)">|</span>
-                ${edges}
-            </div>
-        `;
-    }
+  function toggleFullscreen() {
+    const c = document.getElementById('graph-container');
+    if (!c) return;
+    if (!document.fullscreenElement) c.requestFullscreen?.();
+    else document.exitFullscreen?.();
+  }
 
-    async function renderGraph(container, data, centerId) {
-        const d3 = await loadD3();
+  /* ── Status message helper ──────────────────────────────────────────────── */
+  function setStatus(msg, isError = false) {
+    const el = document.getElementById('graph-status');
+    if (!el) return;
+    el.textContent = msg;
+    el.style.color = isError ? 'var(--nerv-red)' : 'var(--text-muted)';
+    el.style.display = msg ? 'flex' : 'none';
+  }
 
-        // Filter to status if needed
-        const statusFilter = document.getElementById('graph-status-filter')?.value || 'all';
+  /* ── Utility ────────────────────────────────────────────────────────────── */
+  function escHtml(s) {
+    return String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
 
-        let { nodes, edges } = data;
-        if (statusFilter !== 'all') {
-            const visibleIds = new Set(nodes.filter(n => n.status === statusFilter).map(n => n.id));
-            nodes = nodes.filter(n => visibleIds.has(n.id));
-            edges = edges.filter(e => visibleIds.has(e.source) && visibleIds.has(e.target));
-        }
-
-        if (nodes.length === 0) {
-            container.innerHTML = '<div class="empty-state">No nodes to display.</div>';
-            return;
-        }
-
-        const W = container.clientWidth  || 900;
-        const H = Math.max(400, Math.min(700, nodes.length * 40));
-
-        container.innerHTML = '';
-
-        const svg = d3.select(container)
-            .append('svg')
-            .attr('width',  '100%')
-            .attr('height', H)
-            .style('background', 'var(--bg-default)')
-            .style('display', 'block');
-
-        const zoom = d3.zoom()
-            .scaleExtent([0.1, 5])
-            .on('zoom', e => g.attr('transform', e.transform));
-
-        svg.call(zoom);
-
-        const g = svg.append('g');
-
-        // Arrow markers
-        const defs = svg.append('defs');
-        Object.entries(EDGE_COLORS).forEach(([type, color]) => {
-            defs.append('marker')
-                .attr('id', `arrow-${type}`)
-                .attr('viewBox', '0 -5 10 10')
-                .attr('refX', 22)
-                .attr('refY', 0)
-                .attr('markerWidth', 6)
-                .attr('markerHeight', 6)
-                .attr('orient', 'auto')
-                .append('path')
-                .attr('d', 'M0,-5L10,0L0,5')
-                .attr('fill', color);
-        });
-
-        // Build simulation
-        const nodeMap = new Map(nodes.map(n => [n.id, { ...n }]));
-        const simLinks = edges
-            .filter(e => nodeMap.has(e.source) && nodeMap.has(e.target))
-            .map(e => ({ source: e.source, target: e.target, type: e.type || 'related' }));
-
-        const simNodes = nodes.map(n => ({ ...n }));
-        if (centerId) {
-            const cn = simNodes.find(n => n.id === centerId);
-            if (cn) { cn.fx = W / 2; cn.fy = H / 2; }
-        }
-
-        const simulation = d3.forceSimulation(simNodes)
-            .force('link', d3.forceLink(simLinks).id(d => d.id).distance(140).strength(0.8))
-            .force('charge', d3.forceManyBody().strength(-300))
-            .force('collision', d3.forceCollide(50))
-            .force('center', d3.forceCenter(W / 2, H / 2));
-
-        // Draw edges
-        const link = g.append('g').selectAll('line')
-            .data(simLinks).enter().append('line')
-            .attr('stroke', d => EDGE_COLORS[d.type] || EDGE_COLORS.related)
-            .attr('stroke-width', 1.5)
-            .attr('stroke-opacity', 0.7)
-            .attr('marker-end', d => `url(#arrow-${d.type || 'related'})`);
-
-        // Draw nodes (rectangles)
-        const nodeG = g.append('g').selectAll('g')
-            .data(simNodes).enter().append('g')
-            .attr('cursor', 'pointer')
-            .call(d3.drag()
-                .on('start', (event, d) => { if (!event.active) simulation.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
-                .on('drag',  (event, d) => { d.fx = event.x; d.fy = event.y; })
-                .on('end',   (event, d) => { if (!event.active) simulation.alphaTarget(0); if (!centerId || d.id !== centerId) { d.fx = null; d.fy = null; } })
-            )
-            .on('click', (event, d) => {
-                event.stopPropagation();
-                showInfo(d);
-            })
-            .on('dblclick', (event, d) => {
-                event.stopPropagation();
-                window.location.hash = '#/tasks/' + encodeURIComponent(d.id);
-            });
-
-        const BOX_W = 110, BOX_H = 36;
-
-        nodeG.append('rect')
-            .attr('x', -BOX_W/2).attr('y', -BOX_H/2)
-            .attr('width', BOX_W).attr('height', BOX_H)
-            .attr('rx', 3)
-            .attr('fill', 'var(--bg-card)')
-            .attr('stroke', d => STATUS_COLORS[d.status] || STATUS_COLORS.open)
-            .attr('stroke-width', d => (d.id === centerId ? 2.5 : 1.5));
-
-        nodeG.append('text')
-            .attr('y', -8)
-            .attr('text-anchor', 'middle')
-            .attr('fill', 'var(--nerv-orange)')
-            .attr('font-size', '10px')
-            .attr('font-family', 'monospace')
-            .text(d => d.id);
-
-        nodeG.append('text')
-            .attr('y', 8)
-            .attr('text-anchor', 'middle')
-            .attr('fill', 'var(--nerv-white)')
-            .attr('font-size', '9px')
-            .attr('font-family', 'monospace')
-            .text(d => {
-                const t = d.title || '';
-                return t.length > 14 ? t.slice(0, 13) + '…' : t;
-            });
-
-        nodeG.append('text')
-            .attr('y', 20)
-            .attr('text-anchor', 'middle')
-            .attr('fill', d => STATUS_COLORS[d.status] || STATUS_COLORS.open)
-            .attr('font-size', '9px')
-            .attr('font-family', 'monospace')
-            .text(d => STATUS_ICONS[d.status] || '?');
-
-        simulation.on('tick', () => {
-            link
-                .attr('x1', d => d.source.x).attr('y1', d => d.source.y)
-                .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
-            nodeG.attr('transform', d => `translate(${d.x},${d.y})`);
-        });
-
-        // Reset zoom button
-        document.getElementById('graph-reset-zoom')?.addEventListener('click', () => {
-            svg.transition().duration(300).call(zoom.transform, d3.zoomIdentity);
-        });
-
-        // Fullscreen
-        document.getElementById('graph-fullscreen')?.addEventListener('click', () => {
-            const svgEl = container.querySelector('svg');
-            if (svgEl) {
-                if (document.fullscreenElement) document.exitFullscreen();
-                else svgEl.requestFullscreen?.();
-            }
-        });
-
-        svg.on('click', () => clearInfo());
-    }
-
-    let _infoEl = null;
-
-    function showInfo(node) {
-        if (!_infoEl) return;
-        const pri = node.priority != null ? `P${node.priority}` : '';
-        _infoEl.innerHTML = `
-            <div style="display:flex;gap:.75rem;align-items:center;flex-wrap:wrap">
-                <a href="#/tasks/${esc(node.id)}" class="task-id" style="font-size:var(--font-size-base)">${esc(node.id)}</a>
-                <span style="color:var(--nerv-white)">${esc(node.title)}</span>
-                <span class="badge badge-${node.status}" style="font-size:var(--font-size-sm)">${STATUS_ICONS[node.status]||'?'} ${node.status}</span>
-                ${pri ? `<span class="priority-label priority-label-${node.priority}">${pri}</span>` : ''}
-                ${node.issue_type ? `<span style="color:var(--nerv-dim-green);font-size:var(--font-size-sm)">${esc(node.issue_type)}</span>` : ''}
-                <a href="#/graph/${esc(node.id)}" class="btn" style="font-size:var(--font-size-sm)">Center</a>
-                <a href="#/tasks/${esc(node.id)}" class="btn" style="font-size:var(--font-size-sm)">Detail →</a>
-            </div>
-        `;
-        _infoEl.style.display = 'block';
-    }
-
-    function clearInfo() {
-        if (_infoEl) _infoEl.style.display = 'none';
-    }
-
-    async function render(el, centerId) {
-        el.innerHTML = `
-            <div id="graph-controls"></div>
-            <div class="panel">
-                <div class="panel-body" id="graph-canvas" style="padding:0;min-height:400px">
-                    <div class="loading">// LOADING GRAPH...</div>
-                </div>
-            </div>
-            <div id="graph-info" style="display:none;margin-top:.5rem;padding:.5rem .75rem;border:1px solid var(--border-default)"></div>
-            <div id="graph-legend" style="margin-top:.5rem;padding:.5rem .75rem;border:1px solid var(--border-default)">
-                ${renderLegend()}
-            </div>
-        `;
-
-        _infoEl = document.getElementById('graph-info');
-        const controls = document.getElementById('graph-controls');
-        const canvas   = document.getElementById('graph-canvas');
-
-        const filters = { status: 'all' };
-        controls.innerHTML = renderControls(el, centerId, filters);
-
-        // Status filter change
-        document.getElementById('graph-status-filter')?.addEventListener('change', async () => {
-            canvas.innerHTML = '<div class="loading">// RELOADING...</div>';
-            try {
-                const data = centerId
-                    ? await fetch(`/api/graph/${encodeURIComponent(centerId)}?format=json`).then(r=>r.json())
-                    : await fetch('/api/graph?format=json').then(r=>r.json());
-                await renderGraph(canvas, data, centerId);
-            } catch(err) {
-                canvas.innerHTML = `<div class="empty-state" style="color:var(--nerv-red)">Error: ${esc(err.message)}</div>`;
-            }
-        });
-
-        try {
-            const url = centerId
-                ? `/api/graph/${encodeURIComponent(centerId)}?format=json`
-                : '/api/graph?format=json';
-            const data = await fetch(url).then(r => {
-                if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
-                return r.json();
-            });
-            await renderGraph(canvas, data, centerId);
-        } catch (err) {
-            canvas.innerHTML = `<div class="empty-state" style="color:var(--nerv-red)">Failed to load graph: ${esc(err.message)}</div>`;
-        }
-    }
-
-    return { render };
+  return { render };
 })();
