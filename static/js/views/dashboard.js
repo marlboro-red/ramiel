@@ -72,6 +72,10 @@ const DashboardView = (() => {
 
         const total   = stats.total ?? Object.values(stats).reduce((a,b)=>a+b,0);
         const ready   = stats.ready ?? '—';
+        const leadH   = stats.avg_lead_time_hours ?? 0;
+        const leadStr = leadH > 0
+            ? (leadH >= 24 ? `${(leadH / 24).toFixed(1)}d` : `${leadH.toFixed(1)}h`) + ' avg lead'
+            : null;
 
         return `
             <div class="panel-title">// STATUS OVERVIEW</div>
@@ -81,6 +85,7 @@ const DashboardView = (() => {
             <div style="color:var(--nerv-dim-green);font-size:var(--font-size-sm);margin-bottom:.75rem">
                 <span style="color:var(--nerv-white)">${total}</span> total •
                 ${ready !== '—' ? `<span style="color:var(--nerv-green)">${ready}</span> ready` : ''}
+                ${leadStr ? ` • <span style="color:var(--nerv-amber)">${leadStr}</span>` : ''}
             </div>
         `;
     }
@@ -146,7 +151,7 @@ const DashboardView = (() => {
 
     function renderReady(tasks) {
         if (!Array.isArray(tasks) || tasks.length === 0) return '';
-        const rows = tasks.slice(0, 8).map(t => `
+        const rows = tasks.slice(0, 5).map(t => `
             <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:.3rem">
                 <span class="priority-label priority-label-${t.priority ?? 4}">P${t.priority ?? 4}</span>
                 <a href="#/tasks/${esc(t.id)}" class="task-id">${esc(t.id)}</a>
