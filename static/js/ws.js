@@ -1,13 +1,16 @@
 /**
  * WebSocket live-update client.
  * Connects to /ws, reconnects with exponential back-off.
+ * Falls back to 30s HTTP polling when WebSocket is unavailable.
  * Dispatches parsed messages to window.LiveUpdateBus.
  */
 const LiveUpdates = (() => {
   let ws = null;
   let reconnectDelay = 1000;
   let staleTimer = null;
+  let pollTimer = null;
   let lastMessageAt = Date.now();
+  let connected = false;
 
   function setStatus(status) {
     const dot = document.getElementById('ws-status');
@@ -29,6 +32,20 @@ const LiveUpdates = (() => {
     }
   }
 
+  // Fallback: poll every 30s when WebSocket is unavailable
+  function startFallbackPoll() {
+    if (pollTimer) return;
+    pollTimer = setInterval(() => {
+      if (!connected) {
+        handleUpdate({ type: 'poll_refresh' });
+      }
+    }, 30000);
+  }
+
+  function stopFallbackPoll() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
   function connect() {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = proto + '//' + window.location.host + '/ws';
@@ -36,10 +53,12 @@ const LiveUpdates = (() => {
     setStatus('reconnecting');
 
     ws.onopen = () => {
+      connected = true;
       setStatus('connected');
       reconnectDelay = 1000;
       lastMessageAt = Date.now();
       showStaleBanner(false);
+      stopFallbackPoll();
       clearInterval(staleTimer);
       staleTimer = setInterval(() => {
         if (Date.now() - lastMessageAt > 60000) showStaleBanner(true);
@@ -56,8 +75,10 @@ const LiveUpdates = (() => {
     };
 
     ws.onclose = () => {
+      connected = false;
       setStatus('disconnected');
       clearInterval(staleTimer);
+      startFallbackPoll();
       setTimeout(connect, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 30000);
     };
