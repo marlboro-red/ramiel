@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -16,7 +16,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use tokio::sync::mpsc;
 use tokio::time;
 
-use app::{App, AppEvent, Focus};
+use app::{App, AppEvent, Focus, ViewMode};
 
 struct TerminalGuard;
 
@@ -67,7 +67,46 @@ async fn main() -> Result<()> {
                     continue;
                 }
 
-                if app.search_mode {
+                if app.adding_comment {
+                    match key.code {
+                        KeyCode::Esc => {
+                            app.adding_comment = false;
+                            app.comment_input.clear();
+                            app.comment_error = None;
+                        }
+                        KeyCode::Enter if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            let body = app.comment_input.trim().to_string();
+                            if body.is_empty() {
+                                app.comment_error = Some("Comment cannot be empty".to_string());
+                            } else if let Some(task) = app.selected_task() {
+                                let id = task.id.clone();
+                                let tx = app.tx.clone();
+                                tokio::spawn(async move {
+                                    match crate::beads::add_comment(&id, &body).await {
+                                        Ok(()) => {
+                                            let _ = tx.send(AppEvent::CommentAdded(id)).await;
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send(AppEvent::CommentFailed(e.to_string())).await;
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        KeyCode::Enter => {
+                            app.comment_input.push('\n');
+                        }
+                        KeyCode::Backspace => {
+                            app.comment_input.pop();
+                            app.comment_error = None;
+                        }
+                        KeyCode::Char(c) => {
+                            app.comment_input.push(c);
+                            app.comment_error = None;
+                        }
+                        _ => {}
+                    }
+                } else if app.search_mode {
                     match key.code {
                         KeyCode::Esc => {
                             app.search_mode = false;
@@ -104,7 +143,10 @@ async fn main() -> Result<()> {
                                 if app.selected_idx != prev {
                                     if let Some(task) = app.selected_task() {
                                         let id = task.id.clone();
-                                        app.fetch_detail(id);
+                                        app.fetch_detail(id.clone());
+                                        if app.view_mode == ViewMode::Comments {
+                                            app.fetch_comments(id);
+                                        }
                                     }
                                 }
                             }
@@ -118,7 +160,10 @@ async fn main() -> Result<()> {
                                 if app.selected_idx != prev {
                                     if let Some(task) = app.selected_task() {
                                         let id = task.id.clone();
-                                        app.fetch_detail(id);
+                                        app.fetch_detail(id.clone());
+                                        if app.view_mode == ViewMode::Comments {
+                                            app.fetch_comments(id);
+                                        }
                                     }
                                 }
                             }
@@ -127,14 +172,20 @@ async fn main() -> Result<()> {
                             app.jump_top();
                             if let Some(task) = app.selected_task() {
                                 let id = task.id.clone();
-                                app.fetch_detail(id);
+                                app.fetch_detail(id.clone());
+                                if app.view_mode == ViewMode::Comments {
+                                    app.fetch_comments(id);
+                                }
                             }
                         }
                         KeyCode::Char('G') => {
                             app.jump_bottom();
                             if let Some(task) = app.selected_task() {
                                 let id = task.id.clone();
-                                app.fetch_detail(id);
+                                app.fetch_detail(id.clone());
+                                if app.view_mode == ViewMode::Comments {
+                                    app.fetch_comments(id);
+                                }
                             }
                         }
                         KeyCode::Tab => {
@@ -145,6 +196,17 @@ async fn main() -> Result<()> {
                         }
                         KeyCode::Char('v') => {
                             app.toggle_view();
+                        }
+                        KeyCode::Char('C') => {
+                            app.message = None;
+                            app.toggle_comments();
+                        }
+                        KeyCode::Char('a') => {
+                            if app.view_mode == ViewMode::Comments {
+                                app.adding_comment = true;
+                                app.comment_input.clear();
+                                app.comment_error = None;
+                            }
                         }
                         KeyCode::Char('R') => {
                             app.trigger_refresh();
@@ -165,6 +227,7 @@ async fn main() -> Result<()> {
                             app.search.clear();
                             app.selected_idx = 0;
                             app.detail = None;
+                            app.message = None;
                         }
                         _ => {}
                     }

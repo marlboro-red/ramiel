@@ -5,7 +5,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::App;
+use crate::app::{App, ViewMode};
 use super::theme::*;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -27,8 +27,16 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             " [ SYNCING WITH MAGI... ]",
             default_style().fg(NERV_AMBER),
         ))
+    } else if let Some(ref msg) = app.message {
+        Line::from(Span::styled(
+            format!(" {}", msg),
+            default_style().fg(NERV_GREEN),
+        ))
     } else {
-        let hint = " j/k↕  SPC:expand  Tab⇄  f:FILTER  v:GRAPH  R:REFRESH  /:SEARCH  g/G:TOP/BOT  q:ABORT";
+        let hint = match app.view_mode {
+            ViewMode::Comments => " j/k↕  Tab⇄  a:ADD  C:detail  R:REFRESH  /:SEARCH  g/G:TOP/BOT  q:ABORT",
+            _ => " j/k↕  SPC:expand  Tab⇄  f:FILTER  v:GRAPH  C:comments  R:REFRESH  /:SEARCH  g/G:TOP/BOT  q:ABORT",
+        };
         Line::from(Span::styled(hint, dim_style()))
     };
 

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 
-use crate::models::{Task, TaskDetail};
+use crate::models::{Comment, Task, TaskDetail};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Focus {
@@ -13,6 +13,7 @@ pub enum Focus {
 pub enum ViewMode {
     Detail,
     Graph,
+    Comments,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)]
@@ -63,6 +64,9 @@ const ALL_FILTERS: [ViewFilter; FILTER_COUNT] = [
 pub enum AppEvent {
     FilterLoaded(ViewFilter, Vec<Task>),
     DetailLoaded(Box<TaskDetail>),
+    CommentsLoaded(String, Vec<Comment>),
+    CommentAdded(String),
+    CommentFailed(String),
     Error(String),
 }
 
@@ -95,6 +99,13 @@ pub struct App {
     // Tree expansion state
     pub expanded: HashSet<String>,
 
+    // Comments state
+    pub comments_cache: HashMap<String, Vec<Comment>>,
+    pub adding_comment: bool,
+    pub comment_input: String,
+    pub comment_error: Option<String>,
+    pub message: Option<String>,
+
     // Async state
     pub loading: bool,
     pub error: Option<String>,
@@ -119,6 +130,11 @@ impl App {
             search: String::new(),
             search_mode: false,
             expanded: HashSet::new(),
+            comments_cache: HashMap::new(),
+            adding_comment: false,
+            comment_input: String::new(),
+            comment_error: None,
+            message: None,
             loading: true,
             error: None,
             tx,
@@ -312,8 +328,39 @@ impl App {
         self.view_mode = match self.view_mode {
             ViewMode::Detail => ViewMode::Graph,
             ViewMode::Graph => ViewMode::Detail,
+            ViewMode::Comments => ViewMode::Detail,
         };
         self.detail_scroll = 0;
+    }
+
+    pub fn toggle_comments(&mut self) {
+        if self.view_mode == ViewMode::Comments {
+            self.view_mode = ViewMode::Detail;
+        } else {
+            self.view_mode = ViewMode::Comments;
+            self.detail_scroll = 0;
+            let id = self.selected_task().map(|t| t.id.clone());
+            if let Some(id) = id {
+                self.fetch_comments(id);
+            }
+        }
+    }
+
+    pub fn fetch_comments(&mut self, id: String) {
+        if self.comments_cache.contains_key(&id) {
+            return;
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            match crate::beads::get_comments(&id).await {
+                Ok(comments) => {
+                    let _ = tx.send(AppEvent::CommentsLoaded(id, comments)).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::Error(e.to_string())).await;
+                }
+            }
+        });
     }
 
     /// Reload all filter caches in parallel.
@@ -323,6 +370,7 @@ impl App {
         self.error = None;
         self.cache = Default::default();
         self.detail_cache.clear();
+        self.comments_cache.clear();
 
         for &filter in &ALL_FILTERS {
             let tx = self.tx.clone();
@@ -385,6 +433,21 @@ impl App {
             AppEvent::DetailLoaded(detail) => {
                 self.detail_cache.insert(detail.id.clone(), detail.clone());
                 self.detail = Some(detail);
+            }
+            AppEvent::CommentsLoaded(task_id, comments) => {
+                self.comments_cache.insert(task_id, comments);
+            }
+            AppEvent::CommentFailed(msg) => {
+                self.comment_error = Some(msg);
+            }
+            AppEvent::CommentAdded(task_id) => {
+                self.adding_comment = false;
+                self.comment_input.clear();
+                self.comment_error = None;
+                self.message = Some("✓ Comment added".to_string());
+                // Remove cache entry to force re-fetch
+                self.comments_cache.remove(&task_id);
+                self.fetch_comments(task_id);
             }
             AppEvent::Error(msg) => {
                 self.error = Some(msg);
