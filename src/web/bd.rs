@@ -26,6 +26,7 @@ pub struct TaskDetail {
     pub priority: Option<i64>,
     pub issue_type: Option<String>,
     pub owner: Option<String>,
+    pub assignee: Option<String>,
     pub parent: Option<String>,
     pub labels: Option<Vec<String>>,
     pub description: Option<String>,

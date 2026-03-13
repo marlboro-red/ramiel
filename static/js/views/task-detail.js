@@ -1,11 +1,15 @@
 /**
  * Task detail view (/#/tasks/:id)
- * Shows full metadata, labels (with remove + add w/ autocomplete), comments.
+ * Shows full metadata with inline editing, action buttons, labels, comments.
  */
 const TaskDetailView = (() => {
   let currentId = null;
   let allLabels = [];
   let depSearchTimer = null;
+  let saveFlight = 0;
+  let taskData = null;
+  let titleEditActive = false;
+  let assigneeOrig = '';
 
   function escapeHtml(str) {
     if (!str) return '';
@@ -39,8 +43,308 @@ const TaskDetailView = (() => {
     return `<span class="priority-badge priority-${p}">${p}</span>`;
   }
 
+  // ── Flight management (disable controls during save) ─────────────────────────
+
+  function setFlight(delta) {
+    saveFlight = Math.max(0, saveFlight + delta);
+    const inFlight = saveFlight > 0;
+    const actionsEl = document.getElementById('action-buttons');
+    if (actionsEl) actionsEl.classList.toggle('saving', inFlight);
+    document.querySelectorAll('.inline-select, .inline-input').forEach((el) => {
+      el.disabled = inFlight;
+    });
+  }
+
+  // ── Toast notifications ───────────────────────────────────────────────────────
+
+  function showToast(msg, type) {
+    let toast = document.getElementById('detail-toast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'detail-toast';
+      document.body.appendChild(toast);
+    }
+    toast.textContent = msg;
+    toast.className = `toast toast-${type || 'info'}`;
+    void toast.offsetWidth;
+    toast.classList.add('visible');
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => toast.classList.remove('visible'), 3000);
+  }
+
+  // ── Flash animations ──────────────────────────────────────────────────────────
+
+  function flashEl(el, ok) {
+    if (!el) return;
+    el.classList.remove('flash-success', 'flash-error');
+    void el.offsetWidth;
+    el.classList.add(ok ? 'flash-success' : 'flash-error');
+    el.addEventListener('animationend', () => {
+      el.classList.remove('flash-success', 'flash-error');
+    }, { once: true });
+  }
+
+  // ── Generic field save ────────────────────────────────────────────────────────
+
+  async function saveField(field, value) {
+    if (!currentId || !taskData) return;
+    const oldValue = taskData[field];
+    if (value === oldValue) return;
+
+    taskData[field] = value;
+    setFlight(1);
+    try {
+      // PATCH body uses 'type' not 'issue_type'
+      const apiField = field === 'issue_type' ? 'type' : field;
+      await API.updateTask(currentId, { [apiField]: value });
+      const el = document.getElementById(`field-${field}`);
+      flashEl(el, true);
+      showToast('Saved', 'success');
+    } catch (err) {
+      taskData[field] = oldValue;
+      const el = document.getElementById(`field-${field}`);
+      if (el) {
+        if (el.tagName === 'SELECT') el.value = String(oldValue ?? '');
+        else if (el.tagName === 'INPUT') el.value = String(oldValue ?? '');
+        flashEl(el, false);
+      }
+      showToast(err.message, 'error');
+    } finally {
+      setFlight(-1);
+    }
+  }
+
+  // ── Title inline editing ──────────────────────────────────────────────────────
+
+  function startEditTitle() {
+    if (saveFlight > 0 || titleEditActive) return;
+    const el = document.getElementById('title-el');
+    if (!el) return;
+    titleEditActive = true;
+    el.contentEditable = 'true';
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  async function stopEditTitle(save) {
+    if (!titleEditActive) return;
+    titleEditActive = false;
+    const el = document.getElementById('title-el');
+    if (!el) return;
+    el.contentEditable = 'false';
+
+    if (!save) {
+      el.textContent = taskData ? taskData.title : '';
+      return;
+    }
+
+    const newTitle = el.textContent.trim();
+    if (!newTitle || !taskData || newTitle === taskData.title) return;
+
+    const oldTitle = taskData.title;
+    taskData.title = newTitle;
+    setFlight(1);
+    try {
+      await API.updateTask(currentId, { title: newTitle });
+      flashEl(el, true);
+      showToast('Title saved', 'success');
+    } catch (err) {
+      taskData.title = oldTitle;
+      el.textContent = oldTitle;
+      flashEl(el, false);
+      showToast(err.message, 'error');
+    } finally {
+      setFlight(-1);
+    }
+  }
+
+  function onTitleKeydown(e) {
+    if (e.key === 'Enter') { e.preventDefault(); stopEditTitle(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); stopEditTitle(false); }
+  }
+
+  function onTitleBlur() {
+    if (titleEditActive) stopEditTitle(true);
+  }
+
+  // ── Assignee field ────────────────────────────────────────────────────────────
+
+  function onAssigneeFocus(el) {
+    assigneeOrig = el.value;
+  }
+
+  async function onAssigneeBlur(el) {
+    const newVal = el.value.trim();
+    if (newVal === assigneeOrig) return;
+    const oldVal = assigneeOrig;
+    if (taskData) taskData.assignee = newVal;
+    setFlight(1);
+    try {
+      await API.updateTask(currentId, { assignee: newVal });
+      flashEl(el, true);
+      showToast('Assignee saved', 'success');
+    } catch (err) {
+      if (taskData) taskData.assignee = oldVal;
+      el.value = oldVal;
+      flashEl(el, false);
+      showToast(err.message, 'error');
+    } finally {
+      setFlight(-1);
+    }
+  }
+
+  function onAssigneeKeydown(e) {
+    if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+    else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.target.value = assigneeOrig;
+      e.target.blur();
+    }
+  }
+
+  // ── Description overlay ───────────────────────────────────────────────────────
+
+  function showDescEdit() {
+    const overlay = document.getElementById('desc-overlay');
+    if (!overlay) return;
+    const ta = document.getElementById('desc-edit-ta');
+    if (ta) ta.value = taskData ? (taskData.description || '') : '';
+    overlay.style.display = 'flex';
+    if (ta) ta.focus();
+  }
+
+  function hideDescEdit() {
+    const overlay = document.getElementById('desc-overlay');
+    if (overlay) overlay.style.display = 'none';
+  }
+
+  async function saveDescription() {
+    const ta = document.getElementById('desc-edit-ta');
+    const newDesc = ta ? ta.value : '';
+    const oldDesc = taskData ? (taskData.description || '') : '';
+    if (newDesc === oldDesc) { hideDescEdit(); return; }
+
+    hideDescEdit();
+    if (taskData) taskData.description = newDesc;
+
+    const descEl = document.getElementById('description-content');
+    if (descEl) descEl.textContent = newDesc;
+
+    setFlight(1);
+    try {
+      await API.updateTask(currentId, { description: newDesc });
+      const panel = document.getElementById('description-panel');
+      flashEl(panel, true);
+      showToast('Description saved', 'success');
+    } catch (err) {
+      if (taskData) taskData.description = oldDesc;
+      const descEl2 = document.getElementById('description-content');
+      if (descEl2) descEl2.textContent = oldDesc;
+      showToast(err.message, 'error');
+    } finally {
+      setFlight(-1);
+    }
+  }
+
+  // ── Action buttons ────────────────────────────────────────────────────────────
+
+  function renderActionButtons(task) {
+    const isClosed = task.status === 'closed';
+    if (isClosed) {
+      return `<button class="btn btn-sm btn-reopen" onclick="TaskDetailView.reopenTask()" title="Reopen task">REOPEN</button>`;
+    }
+    const claimDisabled = task.owner ? 'disabled' : '';
+    const claimTitle = task.owner ? `Owned by ${escapeHtml(task.owner)}` : 'Claim this task';
+    return `
+      <button class="btn btn-sm btn-claim" onclick="TaskDetailView.claimTask()" ${claimDisabled} title="${claimTitle}">CLAIM</button>
+      <button class="btn btn-sm btn-danger" onclick="TaskDetailView.showCloseModal()" title="Close task">CLOSE</button>`;
+  }
+
+  async function claimTask() {
+    if (!currentId || saveFlight > 0) return;
+    setFlight(1);
+    try {
+      await API.claimTask(currentId);
+      taskData = await API.getTask(currentId);
+      refreshTaskActions(taskData);
+      showToast('Task claimed', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setFlight(-1);
+    }
+  }
+
+  function showCloseModal() {
+    const modal = document.getElementById('close-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    const ta = document.getElementById('close-reason-input');
+    if (ta) { ta.value = ''; ta.focus(); }
+  }
+
+  function hideCloseModal() {
+    const modal = document.getElementById('close-modal');
+    if (modal) modal.style.display = 'none';
+  }
+
+  async function submitClose() {
+    if (!currentId || saveFlight > 0) return;
+    const ta = document.getElementById('close-reason-input');
+    const reason = ta ? ta.value.trim() : '';
+    hideCloseModal();
+    setFlight(1);
+    try {
+      await API.closeTask(currentId, reason || undefined);
+      taskData = await API.getTask(currentId);
+      refreshTaskActions(taskData);
+      showToast('Task closed', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setFlight(-1);
+    }
+  }
+
+  async function reopenTask() {
+    if (!currentId || saveFlight > 0) return;
+    setFlight(1);
+    try {
+      await API.reopenTask(currentId);
+      taskData = await API.getTask(currentId);
+      refreshTaskActions(taskData);
+      showToast('Task reopened', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setFlight(-1);
+    }
+  }
+
+  function refreshTaskActions(task) {
+    const actionsEl = document.getElementById('action-buttons');
+    if (actionsEl) actionsEl.innerHTML = renderActionButtons(task);
+
+    const statusDisplay = document.getElementById('status-display');
+    if (statusDisplay) statusDisplay.innerHTML = statusPillHtml(task.status);
+
+    const statusSelect = document.getElementById('field-status');
+    if (statusSelect) statusSelect.value = task.status || 'open';
+
+    const ownerDisplay = document.getElementById('field-owner-display');
+    if (ownerDisplay) ownerDisplay.textContent = task.owner || '-';
+  }
+
+  // ── Render ────────────────────────────────────────────────────────────────────
+
   async function render(container, id) {
     currentId = id;
+    taskData = null;
+    titleEditActive = false;
     container.innerHTML = `
       <div>
         <div class="detail-back" onclick="history.back()">&#8592; Back</div>
@@ -55,6 +359,7 @@ const TaskDetailView = (() => {
         API.getDepCycles().catch(() => []),
       ]);
       allLabels = await API.getLabels().catch(() => []);
+      taskData = task;
       renderDetail(container, task, comments, deps, cycles);
     } catch (err) {
       container.innerHTML = `<div class="banner banner-error">${escapeHtml(err.message)}</div>`;
@@ -109,166 +414,6 @@ const TaskDetailView = (() => {
     return parts || '<span style="color:var(--text-muted);font-size:12px">None</span>';
   }
 
-  // ── Inline editing helpers ─────────────────────────────────────────────────
-
-  const ISSUE_TYPES = ['task', 'bug', 'feature', 'chore', 'epic', 'decision'];
-  const STATUSES    = ['open', 'in_progress', 'blocked', 'deferred', 'closed'];
-
-  function flashEl(el, success) {
-    el.style.transition = 'background 0.1s';
-    el.style.background = success ? 'rgba(57,255,20,0.15)' : 'rgba(255,32,32,0.15)';
-    setTimeout(() => { el.style.background = ''; }, 600);
-  }
-
-  async function patchField(field, value, el) {
-    try {
-      await API.updateTask(currentId, { [field]: value });
-      flashEl(el, true);
-    } catch (err) {
-      flashEl(el, false);
-      showBanner(err.message, 'error');
-      throw err;
-    }
-  }
-
-  function makeEditableText(el, field) {
-    el.title = 'Click to edit';
-    el.style.cursor = 'text';
-    el.addEventListener('dblclick', async () => {
-      const orig = el.textContent;
-      el.contentEditable = 'true';
-      el.style.outline = '1px solid var(--nerv-orange)';
-      el.focus();
-
-      const finish = async () => {
-        el.contentEditable = 'false';
-        el.style.outline = '';
-        const newVal = el.textContent.trim();
-        if (newVal && newVal !== orig) {
-          try { await patchField(field, newVal, el); }
-          catch (_) { el.textContent = orig; }
-        } else {
-          el.textContent = orig;
-        }
-      };
-
-      el.onblur  = finish;
-      el.onkeydown = (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); el.blur(); }
-        if (e.key === 'Escape') { el.textContent = orig; el.blur(); }
-      };
-    });
-  }
-
-  function makeSelectField(el, field, options) {
-    const select = document.createElement('select');
-    select.className = 'filter-select';
-    select.style.fontSize = 'var(--font-size-sm)';
-    options.forEach(o => {
-      const opt = document.createElement('option');
-      opt.value = o;
-      opt.textContent = o;
-      if (el.textContent.trim() === o) opt.selected = true;
-      select.appendChild(opt);
-    });
-    select.onchange = async () => {
-      try {
-        await patchField(field, select.value, select);
-      } catch (_) {}
-    };
-    el.replaceWith(select);
-    return select;
-  }
-
-  function renderActionButtons(task) {
-    const isClosed = task.status === 'closed';
-    const isClaimed = !!task.owner;
-    return `
-      <div id="action-buttons" style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.5rem">
-        ${!isClosed ? `
-          <button class="btn" id="btn-claim" title="Set status to in_progress and assign to yourself">
-            ◆ Claim
-          </button>
-          <button class="btn" id="btn-close" style="color:var(--nerv-red);border-color:var(--nerv-red)" title="Close this task">
-            ■ Close
-          </button>
-        ` : `
-          <button class="btn" id="btn-reopen" style="color:var(--nerv-orange);border-color:var(--nerv-orange)" title="Reopen this task">
-            ◇ Reopen
-          </button>
-        `}
-      </div>
-    `;
-  }
-
-  function attachActionHandlers(task) {
-    const claimBtn  = document.getElementById('btn-claim');
-    const closeBtn  = document.getElementById('btn-close');
-    const reopenBtn = document.getElementById('btn-reopen');
-
-    if (claimBtn) {
-      claimBtn.addEventListener('click', async () => {
-        claimBtn.disabled = true;
-        try {
-          await API.claimTask(currentId);
-          flashEl(claimBtn, true);
-          showBanner('Claimed — status set to in_progress', 'success');
-          // Refresh detail
-          const task = await API.getTask(currentId);
-          const statusEl = document.getElementById('inline-status');
-          if (statusEl) statusEl.value = task.status;
-          const ownerEl = document.getElementById('inline-owner');
-          if (ownerEl) ownerEl.textContent = task.owner || '-';
-        } catch (err) {
-          flashEl(claimBtn, false);
-          showBanner(err.message, 'error');
-          claimBtn.disabled = false;
-        }
-      });
-    }
-
-    if (closeBtn) {
-      closeBtn.addEventListener('click', async () => {
-        const reason = prompt('Close reason (optional):');
-        if (reason === null) return; // cancelled
-        closeBtn.disabled = true;
-        try {
-          await API.closeTask(currentId, reason || undefined);
-          showBanner('Task closed', 'success');
-          // Re-render
-          const task = await API.getTask(currentId);
-          const comments = await API.getComments(currentId).catch(() => []);
-          const deps = await API.getDeps(currentId, 'both').catch(() => []);
-          const cycles = await API.getDepCycles().catch(() => []);
-          const container = document.getElementById('main-content').querySelector('#app-view');
-          if (container) renderDetail(container, task, comments, deps, cycles);
-        } catch (err) {
-          closeBtn.disabled = false;
-          showBanner(err.message, 'error');
-        }
-      });
-    }
-
-    if (reopenBtn) {
-      reopenBtn.addEventListener('click', async () => {
-        reopenBtn.disabled = true;
-        try {
-          await API.reopenTask(currentId);
-          showBanner('Task reopened', 'success');
-          const task = await API.getTask(currentId);
-          const comments = await API.getComments(currentId).catch(() => []);
-          const deps = await API.getDeps(currentId, 'both').catch(() => []);
-          const cycles = await API.getDepCycles().catch(() => []);
-          const container = document.getElementById('main-content').querySelector('#app-view');
-          if (container) renderDetail(container, task, comments, deps, cycles);
-        } catch (err) {
-          reopenBtn.disabled = false;
-          showBanner(err.message, 'error');
-        }
-      });
-    }
-  }
-
   function renderDetail(container, task, comments, rawDeps, cycles) {
     const labelsHtml = (task.labels || [])
       .map((l) => labelPillHtml(l, true))
@@ -297,6 +442,18 @@ const TaskDetailView = (() => {
             )
             .join('');
 
+    const statusOptions = ['open','in_progress','blocked','ready','closed']
+      .map((s) => `<option value="${s}"${task.status === s ? ' selected' : ''}>${s}</option>`)
+      .join('');
+
+    const priorityOptions = [0,1,2,3,4]
+      .map((p) => `<option value="${p}"${task.priority === p ? ' selected' : ''}>P${p}</option>`)
+      .join('');
+
+    const typeOptions = ['task','bug','epic','story','chore','spike']
+      .map((t) => `<option value="${t}"${task.issue_type === t ? ' selected' : ''}>${t}</option>`)
+      .join('');
+
     container.innerHTML = `
       <div>
         <div class="detail-back" onclick="history.back()">&#8592; Back</div>
@@ -305,24 +462,32 @@ const TaskDetailView = (() => {
         <div class="detail-layout">
           <!-- Main column -->
           <div class="detail-main">
-            <!-- Header -->
+            <!-- Header: id + status + priority + actions + title -->
             <div>
               <div class="detail-meta-row" style="margin-bottom:8px">
                 <span class="detail-id">${escapeHtml(task.id)}</span>
-                ${statusPillHtml(task.status)}
+                <span id="status-display">${statusPillHtml(task.status)}</span>
                 ${priorityHtml(task.priority)}
                 <a href="#/graph/${encodeURIComponent(task.id)}" style="font-size:var(--font-size-sm);color:var(--nerv-dim-green);text-decoration:none;margin-left:.5rem">⬡ Graph</a>
+                <div class="action-buttons" id="action-buttons">${renderActionButtons(task)}</div>
               </div>
-              <div class="detail-title" id="inline-title" title="Double-click to edit">${escapeHtml(task.title)}</div>
-              ${renderActionButtons(task)}
+              <div class="detail-title editable-title" id="title-el"
+                tabindex="0"
+                onclick="TaskDetailView.startEditTitle()"
+                onkeydown="TaskDetailView.onTitleKeydown(event)"
+                onblur="TaskDetailView.onTitleBlur()"
+                title="Click to edit title"
+              >${escapeHtml(task.title)}</div>
             </div>
 
             <!-- Description -->
-            ${task.description ? `
-            <div class="detail-panel">
-              <div class="detail-panel-title">Description</div>
-              <div class="detail-description">${escapeHtml(task.description)}</div>
-            </div>` : ''}
+            <div class="detail-panel" id="description-panel">
+              <div class="detail-panel-header">
+                <div class="detail-panel-title">Description</div>
+                <button class="btn-edit-icon" title="Edit description" onclick="TaskDetailView.showDescEdit()">✎</button>
+              </div>
+              <div class="detail-description" id="description-content">${task.description ? escapeHtml(task.description) : '<span style="color:var(--text-muted);font-size:12px">No description. Click ✎ to add one.</span>'}</div>
+            </div>
 
             <!-- Acceptance Criteria -->
             ${task.acceptance_criteria ? `
@@ -385,6 +550,35 @@ const TaskDetailView = (() => {
               </div>
             </div>
 
+            <!-- Close reason modal -->
+            <div id="close-modal" class="modal-overlay" style="display:none">
+              <div class="modal-box">
+                <div class="modal-title">CLOSE TASK</div>
+                <div class="form-field">
+                  <label>Reason (optional)</label>
+                  <textarea id="close-reason-input" placeholder="Why is this being closed?" rows="3"
+                    style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--nerv-white);font-family:inherit;font-size:13px;padding:8px;resize:vertical;outline:none;border-radius:2px;"></textarea>
+                </div>
+                <div class="modal-actions">
+                  <button class="btn btn-danger" onclick="TaskDetailView.submitClose()">CLOSE TASK</button>
+                  <button class="btn btn-ghost" onclick="TaskDetailView.hideCloseModal()">CANCEL</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Description edit overlay -->
+            <div id="desc-overlay" class="modal-overlay" style="display:none">
+              <div class="modal-box" style="min-width:600px;max-width:800px;width:90%">
+                <div class="modal-title">EDIT DESCRIPTION</div>
+                <textarea id="desc-edit-ta" rows="12"
+                  style="width:100%;background:var(--bg);border:1px solid var(--border);color:var(--nerv-white);font-family:inherit;font-size:13px;padding:8px;resize:vertical;outline:none;min-height:200px;border-radius:2px;"></textarea>
+                <div class="modal-actions">
+                  <button class="btn" onclick="TaskDetailView.saveDescription()">SAVE</button>
+                  <button class="btn btn-ghost" onclick="TaskDetailView.hideDescEdit()">CANCEL</button>
+                </div>
+              </div>
+            </div>
+
             <!-- Comments -->
             <div class="detail-panel" id="comments-panel">
               <div class="detail-panel-title">Comments (${comments.length})</div>
@@ -400,23 +594,49 @@ const TaskDetailView = (() => {
 
           <!-- Sidebar -->
           <div class="detail-sidebar">
-            <div class="detail-panel">
+            <div class="detail-panel" id="sidebar-details">
               <div class="detail-panel-title">Details</div>
               <div class="detail-field">
                 <span class="detail-field-key">Status</span>
-                <span class="detail-field-val" id="inline-status-wrap">${statusPillHtml(task.status)}</span>
-              </div>
-              <div class="detail-field">
-                <span class="detail-field-key">Type</span>
-                <span class="detail-field-val" id="inline-type">${escapeHtml(task.issue_type || '-')}</span>
+                <span class="detail-field-val">
+                  <select class="inline-select" id="field-status"
+                    onchange="TaskDetailView.saveField('status', this.value)">
+                    ${statusOptions}
+                  </select>
+                </span>
               </div>
               <div class="detail-field">
                 <span class="detail-field-key">Priority</span>
-                <span class="detail-field-val" id="inline-priority">${priorityHtml(task.priority)}</span>
+                <span class="detail-field-val">
+                  <select class="inline-select" id="field-priority"
+                    onchange="TaskDetailView.saveField('priority', parseInt(this.value))">
+                    ${priorityOptions}
+                  </select>
+                </span>
+              </div>
+              <div class="detail-field">
+                <span class="detail-field-key">Type</span>
+                <span class="detail-field-val">
+                  <select class="inline-select" id="field-issue_type"
+                    onchange="TaskDetailView.saveField('issue_type', this.value)">
+                    ${typeOptions}
+                  </select>
+                </span>
               </div>
               <div class="detail-field">
                 <span class="detail-field-key">Owner</span>
-                <span class="detail-field-val" id="inline-owner" style="color:var(--nerv-amber)" title="Double-click to edit">${escapeHtml(task.owner || '-')}</span>
+                <span class="detail-field-val" id="field-owner-display" style="color:var(--nerv-amber)">${escapeHtml(task.owner || '-')}</span>
+              </div>
+              <div class="detail-field">
+                <span class="detail-field-key">Assignee</span>
+                <span class="detail-field-val">
+                  <input class="inline-input" id="field-assignee" type="text"
+                    value="${escapeHtml(task.assignee || task.owner || '')}"
+                    placeholder="-"
+                    onkeydown="TaskDetailView.onAssigneeKeydown(event)"
+                    onfocus="TaskDetailView.onAssigneeFocus(this)"
+                    onblur="TaskDetailView.onAssigneeBlur(this)" />
+                </span>
               </div>
               ${task.parent ? `
               <div class="detail-field">
@@ -453,62 +673,6 @@ const TaskDetailView = (() => {
 
     // Close autocomplete on outside click
     document.addEventListener('click', onOutsideClick);
-
-    // ── Attach inline edit handlers ───────────────────────────────────────────
-    attachActionHandlers(task);
-
-    // Title: double-click to edit
-    const titleEl = document.getElementById('inline-title');
-    if (titleEl) makeEditableText(titleEl, 'title');
-
-    // Owner (assignee): double-click to edit
-    const ownerEl = document.getElementById('inline-owner');
-    if (ownerEl) makeEditableText(ownerEl, 'assignee');
-
-    // Status: replace with select
-    const statusWrap = document.getElementById('inline-status-wrap');
-    if (statusWrap) {
-      const sel = document.createElement('select');
-      sel.className = 'filter-select';
-      sel.id = 'inline-status';
-      sel.style.fontSize = 'var(--font-size-sm)';
-      STATUSES.forEach(s => {
-        const o = document.createElement('option');
-        o.value = s;
-        o.textContent = s;
-        if (s === task.status) o.selected = true;
-        sel.appendChild(o);
-      });
-      sel.onchange = async () => {
-        try { await patchField('status', sel.value, sel); }
-        catch (_) { sel.value = task.status; }
-      };
-      statusWrap.replaceWith(sel);
-    }
-
-    // Type: replace with select
-    const typeEl = document.getElementById('inline-type');
-    if (typeEl) makeSelectField(typeEl, 'type', ISSUE_TYPES);
-
-    // Priority: replace with select
-    const prioEl = document.getElementById('inline-priority');
-    if (prioEl) {
-      const sel = document.createElement('select');
-      sel.className = 'filter-select';
-      sel.style.fontSize = 'var(--font-size-sm)';
-      [0,1,2,3,4].forEach(p => {
-        const o = document.createElement('option');
-        o.value = p;
-        o.textContent = `P${p}`;
-        if (p === task.priority) o.selected = true;
-        sel.appendChild(o);
-      });
-      sel.onchange = async () => {
-        try { await patchField('priority', Number(sel.value), sel); }
-        catch (_) { sel.value = task.priority; }
-      };
-      prioEl.replaceWith(sel);
-    }
   }
 
   function onOutsideClick(e) {
@@ -560,7 +724,7 @@ const TaskDetailView = (() => {
       await API.addLabel(currentId, label);
       refreshLabels();
     } catch (err) {
-      showBanner(err.message, 'error');
+      showToast(err.message, 'error');
     }
   }
 
@@ -569,7 +733,7 @@ const TaskDetailView = (() => {
       await API.removeLabel(currentId, label);
       refreshLabels();
     } catch (err) {
-      showBanner(err.message, 'error');
+      showToast(err.message, 'error');
     }
   }
 
@@ -595,7 +759,6 @@ const TaskDetailView = (() => {
     try {
       await API.addComment(currentId, body);
       input.value = '';
-      // Refresh comments
       const comments = await API.getComments(currentId);
       const list = document.getElementById('comment-list');
       if (list) {
@@ -612,14 +775,13 @@ const TaskDetailView = (() => {
           )
           .join('');
       }
-      // Update panel title
       const panel = document.getElementById('comments-panel');
       if (panel) {
         const title = panel.querySelector('.detail-panel-title');
         if (title) title.textContent = `Comments (${comments.length})`;
       }
     } catch (err) {
-      showBanner(err.message, 'error');
+      showToast(err.message, 'error');
     } finally {
       input.disabled = false;
     }
@@ -647,7 +809,6 @@ const TaskDetailView = (() => {
       ]);
       const list = document.getElementById('dep-list');
       if (list) list.innerHTML = renderDepGroups(currentId, deps);
-      // Refresh cycle warning
       const existing = document.getElementById('cycle-warning');
       const hasCycles = Array.isArray(cycles) && cycles.length > 0;
       if (hasCycles && !existing) {
@@ -669,7 +830,7 @@ const TaskDetailView = (() => {
       await API.removeDep(taskId, depId);
       await refreshDeps();
     } catch (err) {
-      showBanner(err.message, 'error');
+      showToast(err.message, 'error');
     }
   }
 
@@ -745,12 +906,22 @@ const TaskDetailView = (() => {
     }
   }
 
-  // Close modal on outside click
+  // Close modals on outside click
   document.addEventListener('click', (e) => {
     const modal = document.getElementById('add-dep-modal');
     if (modal && modal.style.display !== 'none') {
       const box = modal.querySelector('.modal-box');
       if (box && !box.contains(e.target)) hideAddDepModal();
+    }
+    const closeModal = document.getElementById('close-modal');
+    if (closeModal && closeModal.style.display !== 'none') {
+      const box = closeModal.querySelector('.modal-box');
+      if (box && !box.contains(e.target)) hideCloseModal();
+    }
+    const descOverlay = document.getElementById('desc-overlay');
+    if (descOverlay && descOverlay.style.display !== 'none') {
+      const box = descOverlay.querySelector('.modal-box');
+      if (box && !box.contains(e.target)) hideDescEdit();
     }
   });
 
@@ -765,16 +936,36 @@ const TaskDetailView = (() => {
 
   return {
     render,
+    // Labels
     removeLabel,
     addLabel,
     showLabelAutocomplete,
     filterLabelSuggestions,
+    // Comments
     submitComment,
+    // Deps
     removeDep,
     showAddDepModal,
     hideAddDepModal,
     onDepTargetInput,
     selectDepTarget,
     submitAddDep,
+    // Inline field editing
+    saveField,
+    startEditTitle,
+    onTitleKeydown,
+    onTitleBlur,
+    onAssigneeFocus,
+    onAssigneeBlur,
+    onAssigneeKeydown,
+    showDescEdit,
+    hideDescEdit,
+    saveDescription,
+    // Action buttons
+    claimTask,
+    showCloseModal,
+    hideCloseModal,
+    submitClose,
+    reopenTask,
   };
 })();
