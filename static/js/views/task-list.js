@@ -92,6 +92,44 @@ const TaskListView = (() => {
     } catch (err) {
       tbody.innerHTML = `<tr><td colspan="7"><div class="banner banner-error">${escapeHtml(err.message)}</div></td></tr>`;
     }
+
+    // Subscribe to live updates — re-render on any task event
+    if (window._taskListUnsubscribe) window._taskListUnsubscribe();
+    function onLiveUpdate(msg) {
+      const updatedId = msg && msg.id;
+      // Re-fetch then re-render, then pulse the updated row
+      (async () => {
+        try {
+          let freshTasks;
+          if (searchQ) {
+            freshTasks = await API.search(searchQ);
+          } else {
+            freshTasks = await API.getTasks(
+              currentStatus === 'all' ? undefined : currentStatus,
+              currentLabel || undefined
+            );
+          }
+          tasks = freshTasks;
+          const tb = document.getElementById('task-table-body');
+          if (!tb) return;
+          renderRows(tb, tasks);
+          // Apply pulse to the updated/created row
+          if (updatedId) {
+            const row = tb.querySelector(`tr[data-id="${CSS.escape(updatedId)}"]`);
+            if (row) {
+              row.classList.remove('row-pulse');
+              // Force reflow to restart animation
+              void row.offsetWidth;
+              row.classList.add('row-pulse');
+            }
+          }
+        } catch (e) {}
+      })();
+    }
+    if (window.LiveUpdateBus) {
+      window.LiveUpdateBus.subscribe(onLiveUpdate);
+      window._taskListUnsubscribe = () => window.LiveUpdateBus.unsubscribe(onLiveUpdate);
+    }
   }
 
   function buildShell(status, label, searchQ) {

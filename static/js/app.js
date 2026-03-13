@@ -7,6 +7,17 @@
  *   /#/tasks/:id          → TaskDetailView
  *   /#/query              → QueryView
  */
+
+// Simple event bus for live WebSocket updates
+const LiveUpdateBus = (() => {
+  const listeners = [];
+  function subscribe(fn) { listeners.push(fn); }
+  function unsubscribe(fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); }
+  function dispatch(msg) { listeners.forEach(fn => fn(msg)); }
+  return { subscribe, unsubscribe, dispatch };
+})();
+window.LiveUpdateBus = LiveUpdateBus;
+
 const Router = (() => {
   function getPath() {
     const hash = window.location.hash || '#/tasks';
@@ -61,6 +72,7 @@ const Router = (() => {
   function init() {
     window.addEventListener('hashchange', route);
     GlobalSearch.init();
+    LiveUpdates.init();
     route();
   }
 
