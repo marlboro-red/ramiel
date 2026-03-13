@@ -1,6 +1,6 @@
 use ratatui::{
     layout::Rect,
-    style::Modifier,
+    style::{Color, Modifier},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph, Wrap},
     Frame,
@@ -8,6 +8,12 @@ use ratatui::{
 
 use crate::app::{App, Focus};
 use super::theme::*;
+
+fn label_color(label: &str) -> Color {
+    let palette = [NERV_GREEN, NERV_ORANGE, NERV_AMBER, NERV_PURPLE, NERV_RED];
+    let hash = label.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+    palette[(hash as usize) % palette.len()]
+}
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let focused = app.focus == Focus::Right;
@@ -112,13 +118,19 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         ]));
     }
 
-    // LABELS
+    // LABELS — rendered as colored pills
     if let Some(ref labels) = task.labels {
         if !labels.is_empty() {
-            lines.push(Line::from(vec![
-                Span::styled("  LABELS: ", dim_style()),
-                Span::styled(labels.join(", "), default_style()),
-            ]));
+            let mut pill_spans = vec![Span::styled("  LABELS: ", dim_style())];
+            for label in labels {
+                let color = label_color(label);
+                pill_spans.push(Span::styled(
+                    format!("[{}]", label),
+                    default_style().fg(color).add_modifier(Modifier::BOLD),
+                ));
+                pill_spans.push(Span::raw(" "));
+            }
+            lines.push(Line::from(pill_spans));
         }
     }
 

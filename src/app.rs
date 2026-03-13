@@ -151,6 +151,25 @@ pub const TYPE_CYCLE: &[Option<&str>] = &[
     Some("decision"),
 ];
 
+// ── Label management types ────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelInputMode {
+    Add,          // L: add label to current task
+    RemoveSelect, // Ctrl+L: select label to remove from current task
+    Filter,       // #: filter task list by label
+}
+
+#[derive(Debug, Clone)]
+pub struct LabelInput {
+    pub mode: LabelInputMode,
+    pub text: String,
+    pub suggestions: Vec<String>,
+    pub suggestion_idx: usize,
+}
+
+// ── Create form types ─────────────────────────────────────────────────────────
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CreateField {
     Title,
@@ -330,6 +349,8 @@ fn move_cursor_right(s: &str, cursor: &mut usize) {
     }
 }
 
+// ── Timeline helper ───────────────────────────────────────────────────────────
+
 /// Build a unified, chronologically sorted timeline from history diffs and comments.
 fn build_timeline(history: Vec<HistoryEntry>, comments: Vec<Comment>) -> Vec<TimelineEntry> {
     let mut entries: Vec<TimelineEntry> = Vec::new();
@@ -434,18 +455,24 @@ fn build_timeline(history: Vec<HistoryEntry>, comments: Vec<Comment>) -> Vec<Tim
     entries
 }
 
+// ── Events & Actions ──────────────────────────────────────────────────────────
+
 pub enum AppEvent {
     FilterLoaded(ViewFilter, Vec<Task>),
     DetailLoaded(Box<TaskDetail>),
     CommentsLoaded(String, Vec<Comment>),
     CommentAdded(String),
     CommentFailed(String),
+    TimelineLoaded(String, Vec<TimelineEntry>),
     Error(String),
     TaskCreated(String),
     CreateFailed(String),
     ActionCompleted(String, bool), // (message, is_success)
     UserLoaded(String),
-    TimelineLoaded(String, Vec<TimelineEntry>),
+    AllLabelsLoaded(Vec<String>),
+    LabelAdded(String),    // task_id
+    LabelRemoved(String),  // task_id
+    LabelFailed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -456,6 +483,8 @@ pub enum PendingAction {
     Reopen(String, String),              // (id, title)
 }
 
+// ── Tree item ─────────────────────────────────────────────────────────────────
+
 /// A single visible row in the tree list.
 #[derive(Debug, Clone)]
 pub struct TreeItem {
@@ -464,6 +493,8 @@ pub struct TreeItem {
     pub has_children: bool,
     pub is_expanded: bool,
 }
+
+// ── App state ─────────────────────────────────────────────────────────────────
 
 pub struct App {
     // Per-filter caches — loaded once at startup, only replaced on 'r'
@@ -491,6 +522,11 @@ pub struct App {
     pub my_tasks: bool,
     pub overdue_only: bool,
     pub current_user: Option<String>,
+
+    // Label management state
+    pub all_labels: Vec<String>,
+    pub label_filter: Vec<String>,
+    pub label_input: Option<LabelInput>,
 
     // App mode (browsing vs creating)
     pub mode: AppMode,
@@ -545,6 +581,9 @@ impl App {
             my_tasks: false,
             overdue_only: false,
             current_user: None,
+            all_labels: Vec::new(),
+            label_filter: Vec::new(),
+            label_input: None,
             mode: AppMode::Browsing,
             create_form: None,
             status_message: None,
@@ -590,6 +629,7 @@ impl App {
         let my_tasks = self.my_tasks;
         let overdue_only = self.overdue_only;
         let current_user = self.current_user.clone();
+        let label_filter = self.label_filter.clone();
         let sort_field = self.sort_field;
         let sort_ascending = self.sort_ascending;
 
@@ -621,6 +661,12 @@ impl App {
                         }
                     }
                     None => return false,
+                }
+            }
+            if !label_filter.is_empty() {
+                let task_labels = t.labels.as_deref().unwrap_or(&[]);
+                if !label_filter.iter().all(|lf| task_labels.contains(lf)) {
+                    return false;
                 }
             }
             true
@@ -692,7 +738,6 @@ impl App {
         }
 
         // Iterative DFS — stack stores (task_idx, depth)
-        // Roots are pushed in reverse so they come out in forward order
         let mut result: Vec<TreeItem> = Vec::new();
         let mut stack: Vec<(usize, usize)> =
             roots.into_iter().rev().map(|i| (i, 0)).collect();
@@ -852,6 +897,7 @@ impl App {
         self.type_filter = None;
         self.my_tasks = false;
         self.overdue_only = false;
+        self.label_filter.clear();
         self.sort_field = SortField::Priority;
         self.sort_ascending = true;
         self.recompute_visible();
@@ -862,6 +908,7 @@ impl App {
             || self.type_filter.is_some()
             || self.my_tasks
             || self.overdue_only
+            || !self.label_filter.is_empty()
             || self.sort_field != SortField::Priority
             || !self.sort_ascending
     }
@@ -901,6 +948,23 @@ impl App {
         }
     }
 
+    pub fn fetch_comments(&mut self, id: String) {
+        if self.comments_cache.contains_key(&id) {
+            return;
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            match crate::beads::get_comments(&id).await {
+                Ok(comments) => {
+                    let _ = tx.send(AppEvent::CommentsLoaded(id, comments)).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::Error(e.to_string())).await;
+                }
+            }
+        });
+    }
+
     pub fn fetch_timeline(&mut self, id: String) {
         if self.timeline_cache.contains_key(&id) {
             return;
@@ -921,25 +985,213 @@ impl App {
         });
     }
 
-    pub fn fetch_comments(&mut self, id: String) {
-        if self.comments_cache.contains_key(&id) {
+    // ── Label management ──────────────────────────────────────────────────────
+
+    /// Open the Add Label input for the currently selected task.
+    pub fn open_label_add(&mut self) {
+        if self.selected_task().is_none() {
             return;
         }
+        let suggestions = self.all_labels.clone();
+        self.label_input = Some(LabelInput {
+            mode: LabelInputMode::Add,
+            text: String::new(),
+            suggestions,
+            suggestion_idx: 0,
+        });
+    }
+
+    /// Open the Remove Label selector for the currently selected task.
+    pub fn open_label_remove(&mut self) {
+        let labels = self.selected_task()
+            .and_then(|t| t.labels.clone())
+            .unwrap_or_default();
+
+        if labels.is_empty() {
+            self.message = Some("No labels to remove".to_string());
+            return;
+        }
+
+        self.label_input = Some(LabelInput {
+            mode: LabelInputMode::RemoveSelect,
+            text: String::new(),
+            suggestions: labels,
+            suggestion_idx: 0,
+        });
+    }
+
+    /// Open the label filter input (# key).
+    pub fn open_label_filter(&mut self) {
+        let suggestions = self.all_labels.clone();
+        self.label_input = Some(LabelInput {
+            mode: LabelInputMode::Filter,
+            text: String::new(),
+            suggestions,
+            suggestion_idx: 0,
+        });
+    }
+
+    /// Update suggestion list when the user types in Add or Filter mode.
+    pub fn update_label_suggestions(&mut self) {
+        if let Some(ref mut input) = self.label_input {
+            if input.mode == LabelInputMode::RemoveSelect {
+                return; // suggestions are the task's labels, already set
+            }
+            let text = input.text.to_lowercase();
+            if text.is_empty() {
+                input.suggestions = self.all_labels.clone();
+            } else {
+                input.suggestions = self.all_labels.iter()
+                    .filter(|l| l.to_lowercase().contains(&text))
+                    .cloned()
+                    .collect();
+            }
+            if input.suggestion_idx >= input.suggestions.len() {
+                input.suggestion_idx = 0;
+            }
+        }
+    }
+
+    pub fn label_input_move_up(&mut self) {
+        if let Some(ref mut input) = self.label_input {
+            if !input.suggestions.is_empty() {
+                let n = input.suggestions.len();
+                input.suggestion_idx = (input.suggestion_idx + n - 1) % n;
+            }
+        }
+    }
+
+    pub fn label_input_move_down(&mut self) {
+        if let Some(ref mut input) = self.label_input {
+            if !input.suggestions.is_empty() {
+                input.suggestion_idx = (input.suggestion_idx + 1) % input.suggestions.len();
+            }
+        }
+    }
+
+    pub fn label_input_tab_complete(&mut self) {
+        if let Some(ref mut input) = self.label_input {
+            if input.mode != LabelInputMode::RemoveSelect {
+                if let Some(suggestion) = input.suggestions.get(input.suggestion_idx) {
+                    input.text = suggestion.clone();
+                    input.suggestion_idx = 0;
+                    // re-filter suggestions
+                    let text = input.text.to_lowercase();
+                    input.suggestions = self.all_labels.iter()
+                        .filter(|l| l.to_lowercase().contains(&text))
+                        .cloned()
+                        .collect();
+                }
+            }
+        }
+    }
+
+    pub fn label_input_type(&mut self, c: char) {
+        if let Some(ref mut input) = self.label_input {
+            if input.mode != LabelInputMode::RemoveSelect {
+                input.text.push(c);
+            }
+        }
+        self.update_label_suggestions();
+    }
+
+    pub fn label_input_backspace(&mut self) {
+        if let Some(ref mut input) = self.label_input {
+            if input.mode != LabelInputMode::RemoveSelect {
+                input.text.pop();
+            }
+        }
+        self.update_label_suggestions();
+    }
+
+    pub fn label_input_cancel(&mut self) {
+        self.label_input = None;
+    }
+
+    /// Submit the current label input action.
+    pub fn label_input_submit(&mut self) {
+        let input = match self.label_input.take() {
+            Some(i) => i,
+            None => return,
+        };
+
+        match input.mode {
+            LabelInputMode::Add => {
+                // Use selected suggestion text if idx is valid, else typed text
+                let label = if !input.suggestions.is_empty() && !input.text.is_empty() {
+                    input.suggestions.get(input.suggestion_idx)
+                        .cloned()
+                        .unwrap_or(input.text.clone())
+                } else {
+                    input.text.clone()
+                };
+                let label = label.trim().to_string();
+                if label.is_empty() {
+                    return;
+                }
+                if let Some(task) = self.selected_task() {
+                    let id = task.id.clone();
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        match crate::beads::add_label(&id, &label).await {
+                            Ok(()) => {
+                                let _ = tx.send(AppEvent::LabelAdded(id)).await;
+                            }
+                            Err(e) => {
+                                let _ = tx.send(AppEvent::LabelFailed(e.to_string())).await;
+                            }
+                        }
+                    });
+                }
+            }
+            LabelInputMode::RemoveSelect => {
+                if let Some(label) = input.suggestions.get(input.suggestion_idx).cloned() {
+                    if let Some(task) = self.selected_task() {
+                        let id = task.id.clone();
+                        let tx = self.tx.clone();
+                        tokio::spawn(async move {
+                            match crate::beads::remove_label(&id, &label).await {
+                                Ok(()) => {
+                                    let _ = tx.send(AppEvent::LabelRemoved(id)).await;
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(AppEvent::LabelFailed(e.to_string())).await;
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+            LabelInputMode::Filter => {
+                let label = if !input.suggestions.is_empty() && !input.text.is_empty() {
+                    input.suggestions.get(input.suggestion_idx)
+                        .cloned()
+                        .unwrap_or(input.text.clone())
+                } else {
+                    input.text.clone()
+                };
+                let label = label.trim().to_string();
+                if !label.is_empty() && !self.label_filter.contains(&label) {
+                    self.label_filter.push(label);
+                    self.recompute_visible();
+                }
+            }
+        }
+    }
+
+    pub fn fetch_all_labels(&mut self) {
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            match crate::beads::get_comments(&id).await {
-                Ok(comments) => {
-                    let _ = tx.send(AppEvent::CommentsLoaded(id, comments)).await;
+            match crate::beads::list_all_labels().await {
+                Ok(labels) => {
+                    let _ = tx.send(AppEvent::AllLabelsLoaded(labels)).await;
                 }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::Error(e.to_string())).await;
-                }
+                Err(_) => {} // silently ignore — labels are best-effort
             }
         });
     }
 
-
-    // ── Lifecycle action helpers ──────────────────────────────────────────
+    // ── Lifecycle action helpers ──────────────────────────────────────────────
 
     /// Initiate a claim, close, or reopen confirmation for the selected task.
     pub fn initiate_action(&mut self, make_action: impl FnOnce(String, String) -> PendingAction) {
@@ -1098,6 +1350,9 @@ impl App {
                 }
             });
         }
+
+        // Refresh label cache on explicit refresh
+        self.fetch_all_labels();
     }
 
     pub fn fetch_detail(&mut self, id: String) {
@@ -1256,6 +1511,32 @@ impl App {
                     f.submitting = false;
                     f.error = Some(msg);
                 }
+            }
+            AppEvent::AllLabelsLoaded(labels) => {
+                self.all_labels = labels;
+            }
+            AppEvent::LabelAdded(task_id) => {
+                self.message = Some(format!("✓ Label added to {}", task_id));
+                // Invalidate detail cache so we re-fetch fresh labels
+                self.detail_cache.remove(&task_id);
+                self.detail = None;
+                // Invalidate the task list cache so label data is refreshed
+                self.raw_cache = Default::default();
+                self.loads_done = 0;
+                self.loading = true;
+                self.trigger_refresh();
+            }
+            AppEvent::LabelRemoved(task_id) => {
+                self.message = Some(format!("✓ Label removed from {}", task_id));
+                self.detail_cache.remove(&task_id);
+                self.detail = None;
+                self.raw_cache = Default::default();
+                self.loads_done = 0;
+                self.loading = true;
+                self.trigger_refresh();
+            }
+            AppEvent::LabelFailed(msg) => {
+                self.error = Some(format!("Label error: {}", msg));
             }
         }
     }

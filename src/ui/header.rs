@@ -66,6 +66,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     if app.overdue_only {
         mid_parts.push(Span::styled("  !DUE", default_style().fg(NERV_RED)));
     }
+    if !app.label_filter.is_empty() {
+        mid_parts.push(Span::styled(
+            format!("  #:{}", app.label_filter.join(",")),
+            default_style().fg(NERV_GREEN),
+        ));
+    }
 
     // Sort indicator (dim if default priority/ascending, amber if changed)
     let sort_dir = if app.sort_ascending { "▲" } else { "▼" };
