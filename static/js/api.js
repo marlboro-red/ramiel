@@ -87,5 +87,39 @@ const API = (() => {
         body: JSON.stringify({ body }),
       });
     },
+
+    /** GET /api/tasks/:id/deps?direction=both */
+    getDeps(id, direction = 'both') {
+      return request(`/tasks/${encodeURIComponent(id)}/deps?direction=${encodeURIComponent(direction)}`);
+    },
+
+    /** GET /api/tasks/:id/deps/tree?direction=down&max_depth=5 */
+    getDepTree(id, direction = 'down', maxDepth) {
+      const params = new URLSearchParams({ direction });
+      if (maxDepth != null) params.set('max_depth', maxDepth);
+      return request(`/tasks/${encodeURIComponent(id)}/deps/tree?${params}`);
+    },
+
+    /** POST /api/tasks/:id/deps  { target_id, dep_type } */
+    addDep(id, targetId, depType) {
+      return request(`/tasks/${encodeURIComponent(id)}/deps`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_id: targetId, dep_type: depType }),
+      });
+    },
+
+    /** DELETE /api/tasks/:id/deps/:dep_id */
+    removeDep(id, depId) {
+      return request(
+        `/tasks/${encodeURIComponent(id)}/deps/${encodeURIComponent(depId)}`,
+        { method: 'DELETE' }
+      );
+    },
+
+    /** GET /api/deps/cycles */
+    getDepCycles() {
+      return request('/deps/cycles');
+    },
   };
 })();

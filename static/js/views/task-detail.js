@@ -5,6 +5,7 @@
 const TaskDetailView = (() => {
   let currentId = null;
   let allLabels = [];
+  let depSearchTimer = null;
 
   function escapeHtml(str) {
     if (!str) return '';
@@ -47,40 +48,78 @@ const TaskDetailView = (() => {
       </div>`;
 
     try {
-      const [task, comments] = await Promise.all([
+      const [task, comments, deps, cycles] = await Promise.all([
         API.getTask(id),
         API.getComments(id).catch(() => []),
+        API.getDeps(id, 'both').catch(() => []),
+        API.getDepCycles().catch(() => []),
       ]);
       allLabels = await API.getLabels().catch(() => []);
-      renderDetail(container, task, comments);
+      renderDetail(container, task, comments, deps, cycles);
     } catch (err) {
       container.innerHTML = `<div class="banner banner-error">${escapeHtml(err.message)}</div>`;
     }
   }
 
-  function renderDetail(container, task, comments) {
-    const deps = task.dependencies || [];
-    const parents = deps.filter((d) => d.dependency_type === 'parent-child');
-    const blockers = deps.filter((d) => d.dependency_type === 'blocks');
+  // ── Dep group definitions ──────────────────────────────────────────────────
 
+  const DEP_GROUPS = [
+    { key: 'blocked-by',  label: 'Blocked by',   test: (d) => d.dependency_type === 'blocks'        && d.direction === 'down' },
+    { key: 'blocks',      label: 'Blocks',        test: (d) => d.dependency_type === 'blocks'        && d.direction === 'up'   },
+    { key: 'parent',      label: 'Parent',        test: (d) => d.dependency_type === 'parent-child'  && d.direction === 'down' },
+    { key: 'child-of',    label: 'Children',      test: (d) => d.dependency_type === 'parent-child'  && d.direction === 'up'   },
+    { key: 'tracks',      label: 'Tracks',        test: (d) => d.dependency_type === 'tracks'        && d.direction === 'down' },
+    { key: 'tracked-by',  label: 'Tracked by',    test: (d) => d.dependency_type === 'tracks'        && d.direction === 'up'   },
+    { key: 'related',     label: 'Related',       test: (d) => ['related','relates-to'].includes(d.dependency_type) },
+    { key: 'caused-by',   label: 'Caused by',     test: (d) => d.dependency_type === 'caused-by'                               },
+    { key: 'validates',   label: 'Validates',     test: (d) => d.dependency_type === 'validates'                               },
+    { key: 'supersedes',  label: 'Supersedes',    test: (d) => d.dependency_type === 'supersedes'                              },
+    { key: 'other',       label: 'Other',         test: () => true },
+  ];
+
+  function classifyDeps(rawDeps) {
+    const groups = {};
+    DEP_GROUPS.forEach((g) => { groups[g.key] = []; });
+    (rawDeps || []).forEach((d) => {
+      for (const g of DEP_GROUPS) {
+        if (g.test(d)) { groups[g.key].push(d); break; }
+      }
+    });
+    return groups;
+  }
+
+  function renderDepGroups(taskId, rawDeps) {
+    const groups = classifyDeps(rawDeps);
+    const parts = DEP_GROUPS.map((g) => {
+      const items = groups[g.key];
+      if (!items || items.length === 0) return '';
+      return `
+        <div class="dep-group">
+          <div class="dep-group-label">${escapeHtml(g.label)}</div>
+          ${items.map((d) => `
+          <div class="dep-item">
+            <a class="dep-id" href="/#/tasks/${encodeURIComponent(d.id)}">${escapeHtml(d.id)}</a>
+            <span class="dep-title">${escapeHtml(d.title || '')}</span>
+            ${d.status ? statusPillHtml(d.status) : ''}
+            <button class="btn-remove-dep" title="Remove dependency"
+              onclick="TaskDetailView.removeDep(${JSON.stringify(taskId)}, ${JSON.stringify(d.id)})">×</button>
+          </div>`).join('')}
+        </div>`;
+    }).join('');
+    return parts || '<span style="color:var(--text-muted);font-size:12px">None</span>';
+  }
+
+  function renderDetail(container, task, comments, rawDeps, cycles) {
     const labelsHtml = (task.labels || [])
       .map((l) => labelPillHtml(l, true))
       .join('');
 
-    const depsHtml =
-      deps.length === 0
-        ? '<span style="color:var(--text-muted);font-size:12px">None</span>'
-        : deps
-            .map(
-              (d) => `
-          <div class="dep-item">
-            <span class="dep-type">${escapeHtml(d.dependency_type)}</span>
-            <a class="dep-id" href="/#/tasks/${encodeURIComponent(d.id)}">${escapeHtml(d.id)}</a>
-            <span class="dep-title">${escapeHtml(d.title || '')}</span>
-            ${d.status ? statusPillHtml(d.status) : ''}
-          </div>`
-            )
-            .join('');
+    const hasCycles = Array.isArray(cycles) && cycles.length > 0;
+    const cycleWarning = hasCycles
+      ? `<div class="banner banner-warn" id="cycle-warning">
+           ⚠ DEPENDENCY CYCLE DETECTED — the dependency graph has circular references.
+         </div>`
+      : '';
 
     const commentsHtml =
       comments.length === 0
@@ -101,6 +140,7 @@ const TaskDetailView = (() => {
     container.innerHTML = `
       <div>
         <div class="detail-back" onclick="history.back()">&#8592; Back</div>
+        ${cycleWarning}
 
         <div class="detail-layout">
           <!-- Main column -->
@@ -144,9 +184,43 @@ const TaskDetailView = (() => {
             </div>` : ''}
 
             <!-- Dependencies -->
-            <div class="detail-panel">
-              <div class="detail-panel-title">Dependencies</div>
-              <div class="dep-list">${depsHtml}</div>
+            <div class="detail-panel" id="deps-panel">
+              <div class="detail-panel-header">
+                <div class="detail-panel-title">Dependencies</div>
+                <button class="btn btn-sm" onclick="TaskDetailView.showAddDepModal()">+ Add</button>
+              </div>
+              <div class="dep-list" id="dep-list">${renderDepGroups(task.id, rawDeps)}</div>
+            </div>
+
+            <!-- Add-dep modal -->
+            <div id="add-dep-modal" class="modal-overlay" style="display:none">
+              <div class="modal-box">
+                <div class="modal-title">ADD DEPENDENCY</div>
+                <div class="form-field">
+                  <label>Target Task ID</label>
+                  <input id="dep-target-input" type="text" placeholder="e.g. bdview-ckk.1"
+                    autocomplete="off"
+                    oninput="TaskDetailView.onDepTargetInput(this.value)" />
+                  <div id="dep-search-dropdown" class="autocomplete-list" style="display:none"></div>
+                </div>
+                <div class="form-field">
+                  <label>Dependency Type</label>
+                  <select id="dep-type-select">
+                    <option value="blocks">blocks</option>
+                    <option value="tracks">tracks</option>
+                    <option value="related">related</option>
+                    <option value="parent-child">parent-child</option>
+                    <option value="caused-by">caused-by</option>
+                    <option value="validates">validates</option>
+                    <option value="supersedes">supersedes</option>
+                  </select>
+                </div>
+                <div id="dep-modal-error" class="banner banner-error" style="display:none"></div>
+                <div class="modal-actions">
+                  <button class="btn" id="dep-submit-btn" onclick="TaskDetailView.submitAddDep()">ADD</button>
+                  <button class="btn btn-ghost" onclick="TaskDetailView.hideAddDepModal()">CANCEL</button>
+                </div>
+              </div>
             </div>
 
             <!-- Comments -->
@@ -341,6 +415,132 @@ const TaskDetailView = (() => {
     setTimeout(() => div.remove(), 4000);
   }
 
+  // ── Dep management ───────────────────────────────────────────────────────────
+
+  async function refreshDeps() {
+    try {
+      const [deps, cycles] = await Promise.all([
+        API.getDeps(currentId, 'both').catch(() => []),
+        API.getDepCycles().catch(() => []),
+      ]);
+      const list = document.getElementById('dep-list');
+      if (list) list.innerHTML = renderDepGroups(currentId, deps);
+      // Refresh cycle warning
+      const existing = document.getElementById('cycle-warning');
+      const hasCycles = Array.isArray(cycles) && cycles.length > 0;
+      if (hasCycles && !existing) {
+        const warn = document.createElement('div');
+        warn.id = 'cycle-warning';
+        warn.className = 'banner banner-warn';
+        warn.textContent = '⚠ DEPENDENCY CYCLE DETECTED — the dependency graph has circular references.';
+        const back = document.querySelector('.detail-back');
+        if (back && back.parentNode) back.parentNode.insertBefore(warn, back.nextSibling);
+      } else if (!hasCycles && existing) {
+        existing.remove();
+      }
+    } catch (_) {}
+  }
+
+  async function removeDep(taskId, depId) {
+    if (!confirm(`Remove dependency on ${depId}?`)) return;
+    try {
+      await API.removeDep(taskId, depId);
+      await refreshDeps();
+    } catch (err) {
+      showBanner(err.message, 'error');
+    }
+  }
+
+  function showAddDepModal() {
+    const modal = document.getElementById('add-dep-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    const input = document.getElementById('dep-target-input');
+    if (input) { input.value = ''; input.focus(); }
+    const dropdown = document.getElementById('dep-search-dropdown');
+    if (dropdown) dropdown.style.display = 'none';
+    const err = document.getElementById('dep-modal-error');
+    if (err) err.style.display = 'none';
+  }
+
+  function hideAddDepModal() {
+    const modal = document.getElementById('add-dep-modal');
+    if (modal) modal.style.display = 'none';
+    if (depSearchTimer) { clearTimeout(depSearchTimer); depSearchTimer = null; }
+  }
+
+  function onDepTargetInput(q) {
+    const dropdown = document.getElementById('dep-search-dropdown');
+    if (!dropdown) return;
+    if (depSearchTimer) clearTimeout(depSearchTimer);
+    if (!q.trim()) { dropdown.style.display = 'none'; return; }
+    depSearchTimer = setTimeout(async () => {
+      try {
+        const results = await API.search(q);
+        if (!results || results.length === 0) { dropdown.style.display = 'none'; return; }
+        dropdown.innerHTML = results.slice(0, 10).map((t) =>
+          `<div class="autocomplete-item" onclick="TaskDetailView.selectDepTarget(${JSON.stringify(t.id)})">
+             <span class="dep-id">${escapeHtml(t.id)}</span>
+             <span style="color:var(--text-muted)">${escapeHtml(t.title)}</span>
+           </div>`
+        ).join('');
+        dropdown.style.display = 'block';
+      } catch (_) { dropdown.style.display = 'none'; }
+    }, 200);
+  }
+
+  function selectDepTarget(id) {
+    const input = document.getElementById('dep-target-input');
+    if (input) input.value = id;
+    const dropdown = document.getElementById('dep-search-dropdown');
+    if (dropdown) dropdown.style.display = 'none';
+  }
+
+  async function submitAddDep() {
+    const targetInput = document.getElementById('dep-target-input');
+    const typeSelect = document.getElementById('dep-type-select');
+    const errEl = document.getElementById('dep-modal-error');
+    const submitBtn = document.getElementById('dep-submit-btn');
+    if (!targetInput || !typeSelect) return;
+
+    const targetId = targetInput.value.trim();
+    const depType = typeSelect.value;
+
+    if (!targetId) {
+      if (errEl) { errEl.textContent = 'Target task ID is required'; errEl.style.display = 'block'; }
+      return;
+    }
+
+    submitBtn.disabled = true;
+    try {
+      await API.addDep(currentId, targetId, depType);
+      hideAddDepModal();
+      await refreshDeps();
+    } catch (err) {
+      if (errEl) { errEl.textContent = err.message; errEl.style.display = 'block'; }
+    } finally {
+      submitBtn.disabled = false;
+    }
+  }
+
+  // Close modal on outside click
+  document.addEventListener('click', (e) => {
+    const modal = document.getElementById('add-dep-modal');
+    if (modal && modal.style.display !== 'none') {
+      const box = modal.querySelector('.modal-box');
+      if (box && !box.contains(e.target)) hideAddDepModal();
+    }
+  });
+
+  // Close autocomplete dropdown on outside click
+  document.addEventListener('click', (e) => {
+    const dropdown = document.getElementById('dep-search-dropdown');
+    const input = document.getElementById('dep-target-input');
+    if (dropdown && input && !input.contains(e.target) && !dropdown.contains(e.target)) {
+      dropdown.style.display = 'none';
+    }
+  });
+
   return {
     render,
     removeLabel,
@@ -348,5 +548,11 @@ const TaskDetailView = (() => {
     showLabelAutocomplete,
     filterLabelSuggestions,
     submitComment,
+    removeDep,
+    showAddDepModal,
+    hideAddDepModal,
+    onDepTargetInput,
+    selectDepTarget,
+    submitAddDep,
   };
 })();

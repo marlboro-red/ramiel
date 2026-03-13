@@ -49,6 +49,10 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         .route("/tasks/:id/labels", post(post_label))
         .route("/tasks/:id/labels/:label", delete(delete_label))
         .route("/tasks/:id/comments", get(get_comments).post(post_comment))
+        .route("/tasks/:id/deps", get(list_deps).post(add_dep))
+        .route("/tasks/:id/deps/tree", get(get_dep_tree))
+        .route("/tasks/:id/deps/:dep_id", delete(remove_dep))
+        .route("/deps/cycles", get(get_dep_cycles))
         .route("/search", get(search))
         .route("/query", get(query))
         .route("/labels", get(get_labels));
@@ -221,6 +225,91 @@ async fn post_comment(
 ) -> impl IntoResponse {
     match bd::add_comment(state.dir.as_str(), &id, &body.body).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+// ── Dependency handlers ───────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct DepListQuery {
+    pub direction: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct DepTreeQuery {
+    pub direction: Option<String>,
+    pub max_depth: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub struct AddDepBody {
+    pub target_id: String,
+    pub dep_type: String,
+}
+
+/// GET /api/tasks/:id/deps?direction=both
+async fn list_deps(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<DepListQuery>,
+) -> impl IntoResponse {
+    let direction = params.direction.as_deref().unwrap_or("both");
+    match bd::dep_list(state.dir.as_str(), &id, direction).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/tasks/:id/deps/tree?direction=down&max_depth=5
+async fn get_dep_tree(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<DepTreeQuery>,
+) -> impl IntoResponse {
+    let direction = params.direction.as_deref().unwrap_or("down");
+    match bd::dep_tree(state.dir.as_str(), &id, direction, params.max_depth).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// POST /api/tasks/:id/deps  body: { target_id, dep_type }
+async fn add_dep(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<AddDepBody>,
+) -> impl IntoResponse {
+    match bd::dep_add(state.dir.as_str(), &id, &body.target_id, &body.dep_type).await {
+        Ok(()) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "ok": true,
+                "issue_id": id,
+                "target_id": body.target_id,
+                "dep_type": body.dep_type
+            })),
+        )
+            .into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// DELETE /api/tasks/:id/deps/:dep_id
+async fn remove_dep(
+    State(state): State<AppState>,
+    Path((id, dep_id)): Path<(String, String)>,
+) -> impl IntoResponse {
+    match bd::dep_remove(state.dir.as_str(), &id, &dep_id).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/deps/cycles
+async fn get_dep_cycles(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::dep_cycles(state.dir.as_str()).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => internal_error(e).into_response(),
     }
 }
