@@ -3,10 +3,20 @@ use tokio::sync::mpsc;
 
 use crate::models::{Comment, Task, TaskDetail};
 
+pub const ISSUE_TYPES: &[&str] = &["task", "bug", "feature", "chore", "epic", "decision"];
+pub const PRIORITIES: &[&str] = &["P0", "P1", "P2", "P3", "P4"];
+pub const DEFAULT_PRIORITY_IDX: usize = 2;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Focus {
     List,
     Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppMode {
+    Browsing,
+    Creating,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +71,185 @@ const ALL_FILTERS: [ViewFilter; FILTER_COUNT] = [
     ViewFilter::All,
 ];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateField {
+    Title,
+    IssueType,
+    Priority,
+    Parent,
+    Labels,
+    Description,
+}
+
+impl CreateField {
+    pub fn next(&self) -> Self {
+        match self {
+            Self::Title => Self::IssueType,
+            Self::IssueType => Self::Priority,
+            Self::Priority => Self::Parent,
+            Self::Parent => Self::Labels,
+            Self::Labels => Self::Description,
+            Self::Description => Self::Title,
+        }
+    }
+
+    pub fn prev(&self) -> Self {
+        match self {
+            Self::Title => Self::Description,
+            Self::IssueType => Self::Title,
+            Self::Priority => Self::IssueType,
+            Self::Parent => Self::Priority,
+            Self::Labels => Self::Parent,
+            Self::Description => Self::Labels,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateForm {
+    pub title: String,
+    pub title_cursor: usize,
+    pub issue_type_idx: usize,
+    pub priority_idx: usize,
+    pub parent: String,
+    pub parent_cursor: usize,
+    pub labels: String,
+    pub labels_cursor: usize,
+    pub description: String,
+    pub desc_cursor: usize,
+    pub focused_field: CreateField,
+    pub error: Option<String>,
+    pub submitting: bool,
+}
+
+impl CreateForm {
+    pub fn new(parent: Option<String>) -> Self {
+        let parent_str = parent.unwrap_or_default();
+        let parent_cursor = parent_str.chars().count();
+        Self {
+            title: String::new(),
+            title_cursor: 0,
+            issue_type_idx: 0,
+            priority_idx: DEFAULT_PRIORITY_IDX,
+            parent: parent_str,
+            parent_cursor,
+            labels: String::new(),
+            labels_cursor: 0,
+            description: String::new(),
+            desc_cursor: 0,
+            focused_field: CreateField::Title,
+            error: None,
+            submitting: false,
+        }
+    }
+
+    pub fn insert_char_at_focused(&mut self, c: char) {
+        match self.focused_field {
+            CreateField::Title => insert_char(&mut self.title, &mut self.title_cursor, c),
+            CreateField::Parent => insert_char(&mut self.parent, &mut self.parent_cursor, c),
+            CreateField::Labels => insert_char(&mut self.labels, &mut self.labels_cursor, c),
+            CreateField::Description => insert_char(&mut self.description, &mut self.desc_cursor, c),
+            CreateField::IssueType | CreateField::Priority => {}
+        }
+    }
+
+    pub fn delete_char_before_focused(&mut self) {
+        match self.focused_field {
+            CreateField::Title => delete_char_before(&mut self.title, &mut self.title_cursor),
+            CreateField::Parent => delete_char_before(&mut self.parent, &mut self.parent_cursor),
+            CreateField::Labels => delete_char_before(&mut self.labels, &mut self.labels_cursor),
+            CreateField::Description => delete_char_before(&mut self.description, &mut self.desc_cursor),
+            _ => {}
+        }
+    }
+
+    pub fn move_cursor_left_focused(&mut self) {
+        match self.focused_field {
+            CreateField::Title => move_cursor_left(&mut self.title_cursor),
+            CreateField::Parent => move_cursor_left(&mut self.parent_cursor),
+            CreateField::Labels => move_cursor_left(&mut self.labels_cursor),
+            CreateField::Description => move_cursor_left(&mut self.desc_cursor),
+            _ => {}
+        }
+    }
+
+    pub fn move_cursor_right_focused(&mut self) {
+        match self.focused_field {
+            CreateField::Title => move_cursor_right(&self.title, &mut self.title_cursor),
+            CreateField::Parent => move_cursor_right(&self.parent, &mut self.parent_cursor),
+            CreateField::Labels => move_cursor_right(&self.labels, &mut self.labels_cursor),
+            CreateField::Description => move_cursor_right(&self.description, &mut self.desc_cursor),
+            _ => {}
+        }
+    }
+
+    pub fn move_cursor_home_focused(&mut self) {
+        match self.focused_field {
+            CreateField::Title => self.title_cursor = 0,
+            CreateField::Parent => self.parent_cursor = 0,
+            CreateField::Labels => self.labels_cursor = 0,
+            CreateField::Description => self.desc_cursor = 0,
+            _ => {}
+        }
+    }
+
+    pub fn move_cursor_end_focused(&mut self) {
+        match self.focused_field {
+            CreateField::Title => self.title_cursor = self.title.chars().count(),
+            CreateField::Parent => self.parent_cursor = self.parent.chars().count(),
+            CreateField::Labels => self.labels_cursor = self.labels.chars().count(),
+            CreateField::Description => self.desc_cursor = self.description.chars().count(),
+            _ => {}
+        }
+    }
+
+    pub fn cycle_type_prev(&mut self) {
+        let n = ISSUE_TYPES.len();
+        self.issue_type_idx = (self.issue_type_idx + n - 1) % n;
+    }
+
+    pub fn cycle_type_next(&mut self) {
+        self.issue_type_idx = (self.issue_type_idx + 1) % ISSUE_TYPES.len();
+    }
+
+    pub fn cycle_priority_prev(&mut self) {
+        let n = PRIORITIES.len();
+        self.priority_idx = (self.priority_idx + n - 1) % n;
+    }
+
+    pub fn cycle_priority_next(&mut self) {
+        self.priority_idx = (self.priority_idx + 1) % PRIORITIES.len();
+    }
+}
+
+fn insert_char(s: &mut String, cursor: &mut usize, c: char) {
+    let byte_pos = s.char_indices().nth(*cursor).map(|(i, _)| i).unwrap_or(s.len());
+    s.insert(byte_pos, c);
+    *cursor += 1;
+}
+
+fn delete_char_before(s: &mut String, cursor: &mut usize) {
+    if *cursor > 0 {
+        let char_idx = *cursor - 1;
+        if let Some((byte_pos, c)) = s.char_indices().nth(char_idx) {
+            s.drain(byte_pos..byte_pos + c.len_utf8());
+            *cursor -= 1;
+        }
+    }
+}
+
+fn move_cursor_left(cursor: &mut usize) {
+    if *cursor > 0 {
+        *cursor -= 1;
+    }
+}
+
+fn move_cursor_right(s: &str, cursor: &mut usize) {
+    if *cursor < s.chars().count() {
+        *cursor += 1;
+    }
+}
+
 pub enum AppEvent {
     FilterLoaded(ViewFilter, Vec<Task>),
     DetailLoaded(Box<TaskDetail>),
@@ -68,6 +257,8 @@ pub enum AppEvent {
     CommentAdded(String),
     CommentFailed(String),
     Error(String),
+    TaskCreated(String),
+    CreateFailed(String),
 }
 
 /// A single visible row in the tree list.
@@ -95,6 +286,11 @@ pub struct App {
     pub filter: ViewFilter,
     pub search: String,
     pub search_mode: bool,
+
+    // App mode (browsing vs creating)
+    pub mode: AppMode,
+    pub create_form: Option<CreateForm>,
+    pub status_message: Option<String>,
 
     // Tree expansion state
     pub expanded: HashSet<String>,
@@ -129,6 +325,9 @@ impl App {
             filter: ViewFilter::Ready,
             search: String::new(),
             search_mode: false,
+            mode: AppMode::Browsing,
+            create_form: None,
+            status_message: None,
             expanded: HashSet::new(),
             comments_cache: HashMap::new(),
             adding_comment: false,
@@ -411,6 +610,84 @@ impl App {
         });
     }
 
+    // --- Create modal methods ---
+
+    pub fn open_create_modal(&mut self) {
+        self.mode = AppMode::Creating;
+        self.create_form = Some(CreateForm::new(None));
+    }
+
+    pub fn open_create_modal_with_parent(&mut self) {
+        let parent = self.selected_task().map(|t| t.id.clone());
+        self.mode = AppMode::Creating;
+        self.create_form = Some(CreateForm::new(parent));
+    }
+
+    pub fn close_create_modal(&mut self) {
+        self.mode = AppMode::Browsing;
+        self.create_form = None;
+    }
+
+    pub fn submit_create_form(&mut self) {
+        let form = match self.create_form.as_ref() {
+            Some(f) => f.clone(),
+            None => return,
+        };
+
+        if form.title.trim().is_empty() {
+            if let Some(ref mut f) = self.create_form {
+                f.error = Some("Title required".to_string());
+                f.focused_field = CreateField::Title;
+            }
+            return;
+        }
+
+        if let Some(ref mut f) = self.create_form {
+            f.submitting = true;
+            f.error = None;
+        }
+
+        let tx = self.tx.clone();
+        let issue_type = ISSUE_TYPES[form.issue_type_idx].to_string();
+        let priority = form.priority_idx as u8;
+        let title = form.title.trim().to_string();
+        let parent = if form.parent.trim().is_empty() {
+            None
+        } else {
+            Some(form.parent.trim().to_string())
+        };
+        let labels = if form.labels.trim().is_empty() {
+            None
+        } else {
+            Some(form.labels.trim().to_string())
+        };
+        let description = if form.description.trim().is_empty() {
+            None
+        } else {
+            Some(form.description.clone())
+        };
+
+        tokio::spawn(async move {
+            match crate::beads::create_task(
+                &title,
+                &issue_type,
+                priority,
+                parent.as_deref(),
+                labels.as_deref(),
+                description.as_deref(),
+            )
+            .await
+            {
+                Ok(id) => {
+                    let _ = tx.send(AppEvent::TaskCreated(id)).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::CreateFailed(e.to_string())).await;
+                }
+            }
+        });
+    }
+
     pub fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::FilterLoaded(filter, tasks) => {
@@ -445,12 +722,23 @@ impl App {
                 self.comment_input.clear();
                 self.comment_error = None;
                 self.message = Some("✓ Comment added".to_string());
-                // Remove cache entry to force re-fetch
                 self.comments_cache.remove(&task_id);
                 self.fetch_comments(task_id);
             }
             AppEvent::Error(msg) => {
                 self.error = Some(msg);
+            }
+            AppEvent::TaskCreated(id) => {
+                self.mode = AppMode::Browsing;
+                self.create_form = None;
+                self.status_message = Some(format!("✓ Created {}", id));
+                self.trigger_refresh();
+            }
+            AppEvent::CreateFailed(msg) => {
+                if let Some(ref mut f) = self.create_form {
+                    f.submitting = false;
+                    f.error = Some(msg);
+                }
             }
         }
     }

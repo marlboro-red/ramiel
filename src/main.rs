@@ -16,7 +16,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use tokio::sync::mpsc;
 use tokio::time;
 
-use app::{App, AppEvent, Focus, ViewMode};
+use app::{App, AppEvent, AppMode, CreateField, Focus, ViewMode};
 
 struct TerminalGuard;
 
@@ -67,6 +67,8 @@ async fn main() -> Result<()> {
                     continue;
                 }
 
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
                 if app.adding_comment {
                     match key.code {
                         KeyCode::Esc => {
@@ -74,7 +76,7 @@ async fn main() -> Result<()> {
                             app.comment_input.clear();
                             app.comment_error = None;
                         }
-                        KeyCode::Enter if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        KeyCode::Enter if ctrl => {
                             let body = app.comment_input.trim().to_string();
                             if body.is_empty() {
                                 app.comment_error = Some("Comment cannot be empty".to_string());
@@ -103,6 +105,100 @@ async fn main() -> Result<()> {
                         KeyCode::Char(c) => {
                             app.comment_input.push(c);
                             app.comment_error = None;
+                        }
+                        _ => {}
+                    }
+                } else if app.mode == AppMode::Creating {
+                    match key.code {
+                        KeyCode::Esc => {
+                            app.close_create_modal();
+                        }
+                        KeyCode::Tab => {
+                            if let Some(ref mut form) = app.create_form {
+                                let next = form.focused_field.next();
+                                form.focused_field = next;
+                            }
+                        }
+                        KeyCode::BackTab => {
+                            if let Some(ref mut form) = app.create_form {
+                                let prev = form.focused_field.prev();
+                                form.focused_field = prev;
+                            }
+                        }
+                        KeyCode::Enter if ctrl => {
+                            app.submit_create_form();
+                        }
+                        KeyCode::Char('s') if ctrl => {
+                            app.submit_create_form();
+                        }
+                        KeyCode::Enter => {
+                            let is_desc = app
+                                .create_form
+                                .as_ref()
+                                .map_or(false, |f| f.focused_field == CreateField::Description);
+                            if is_desc {
+                                if let Some(ref mut form) = app.create_form {
+                                    form.insert_char_at_focused('\n');
+                                }
+                            } else {
+                                app.submit_create_form();
+                            }
+                        }
+                        KeyCode::Left => {
+                            if let Some(ref mut form) = app.create_form {
+                                match form.focused_field {
+                                    CreateField::IssueType => form.cycle_type_prev(),
+                                    CreateField::Priority => form.cycle_priority_prev(),
+                                    _ => form.move_cursor_left_focused(),
+                                }
+                            }
+                        }
+                        KeyCode::Right => {
+                            if let Some(ref mut form) = app.create_form {
+                                match form.focused_field {
+                                    CreateField::IssueType => form.cycle_type_next(),
+                                    CreateField::Priority => form.cycle_priority_next(),
+                                    _ => form.move_cursor_right_focused(),
+                                }
+                            }
+                        }
+                        KeyCode::Char('h') if !ctrl => {
+                            if let Some(ref mut form) = app.create_form {
+                                match form.focused_field {
+                                    CreateField::IssueType => form.cycle_type_prev(),
+                                    CreateField::Priority => form.cycle_priority_prev(),
+                                    _ => form.insert_char_at_focused('h'),
+                                }
+                            }
+                        }
+                        KeyCode::Char('l') if !ctrl => {
+                            if let Some(ref mut form) = app.create_form {
+                                match form.focused_field {
+                                    CreateField::IssueType => form.cycle_type_next(),
+                                    CreateField::Priority => form.cycle_priority_next(),
+                                    _ => form.insert_char_at_focused('l'),
+                                }
+                            }
+                        }
+                        KeyCode::Home => {
+                            if let Some(ref mut form) = app.create_form {
+                                form.move_cursor_home_focused();
+                            }
+                        }
+                        KeyCode::End => {
+                            if let Some(ref mut form) = app.create_form {
+                                form.move_cursor_end_focused();
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            if let Some(ref mut form) = app.create_form {
+                                form.delete_char_before_focused();
+                            }
+                        }
+                        KeyCode::Char(c) if !ctrl => {
+                            if let Some(ref mut form) = app.create_form {
+                                form.insert_char_at_focused(c);
+                            }
                         }
                         _ => {}
                     }
@@ -209,6 +305,7 @@ async fn main() -> Result<()> {
                             }
                         }
                         KeyCode::Char('R') => {
+                            app.status_message = None;
                             app.trigger_refresh();
                         }
                         KeyCode::Char(' ') => {
@@ -228,6 +325,12 @@ async fn main() -> Result<()> {
                             app.selected_idx = 0;
                             app.detail = None;
                             app.message = None;
+                        }
+                        KeyCode::Char('n') => {
+                            app.open_create_modal();
+                        }
+                        KeyCode::Char('N') => {
+                            app.open_create_modal_with_parent();
                         }
                         _ => {}
                     }

@@ -1,4 +1,5 @@
 pub mod comments;
+pub mod create_modal;
 pub mod detail;
 pub mod graph;
 pub mod header;
@@ -11,7 +12,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::{App, ViewMode};
+use crate::app::{App, AppMode, ViewMode};
 
 pub fn render(frame: &mut Frame, app: &App) {
     let chunks = Layout::default()
@@ -41,4 +42,9 @@ pub fn render(frame: &mut Frame, app: &App) {
     }
 
     status_bar::render(frame, chunks[2], app);
+
+    // Render create modal on top of everything when in Creating mode
+    if app.mode == AppMode::Creating {
+        create_modal::render(frame, app);
+    }
 }

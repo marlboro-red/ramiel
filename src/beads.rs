@@ -78,3 +78,56 @@ pub async fn get_detail(id: &str) -> Result<TaskDetail> {
         .next()
         .ok_or_else(|| anyhow::anyhow!("bd show returned empty array for {}", id))
 }
+
+pub async fn create_task(
+    title: &str,
+    issue_type: &str,
+    priority: u8,
+    parent: Option<&str>,
+    labels: Option<&str>,
+    description: Option<&str>,
+) -> Result<String> {
+    let priority_str = priority.to_string();
+    let mut args: Vec<&str> = vec![
+        "create",
+        title,
+        "--type",
+        issue_type,
+        "--priority",
+        &priority_str,
+        "--json",
+    ];
+    if let Some(p) = parent {
+        args.push("--parent");
+        args.push(p);
+    }
+    if let Some(l) = labels {
+        args.push("--labels");
+        args.push(l);
+    }
+    if let Some(d) = description {
+        args.push("--description");
+        args.push(d);
+    }
+
+    let raw = run_bd(&args).await.context("bd create failed")?;
+
+    // bd create --json returns either a JSON object or array — extract id from either
+    let value: serde_json::Value =
+        serde_json::from_str(&raw).context("failed to parse bd create output")?;
+
+    let id = match &value {
+        serde_json::Value::Array(arr) => arr
+            .first()
+            .and_then(|v| v.get("id"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        serde_json::Value::Object(_) => value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        _ => None,
+    };
+
+    id.ok_or_else(|| anyhow::anyhow!("bd create did not return an id"))
+}
