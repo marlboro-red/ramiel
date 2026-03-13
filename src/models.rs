@@ -12,6 +12,9 @@ pub struct Task {
     pub owner: Option<String>,
     pub parent: Option<String>,
     pub labels: Option<Vec<String>>,
+    pub due: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
 }
 
 /// Enriched task record from `bd show <id> --json` (returned as a 1-element array)
