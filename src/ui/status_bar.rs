@@ -6,12 +6,20 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::{App, PendingAction};
+use crate::app::{App, AppMode, PendingAction};
 use super::theme::*;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let (content, border_st) = if let Some(ref action) = app.pending_action {
         (confirm_bar_content(action), Style::default().fg(NERV_AMBER))
+    } else if app.mode == AppMode::Creating {
+        (
+            Line::from(Span::styled(
+                " [ CREATE MODE ] Tab:next  Shift+Tab:prev  Ctrl+S:submit  Esc:cancel",
+                dim_style(),
+            )),
+            border_style(),
+        )
     } else if let Some((ref msg, is_success, _)) = app.action_message {
         let color = if is_success { NERV_GREEN } else { NERV_RED };
         (
@@ -26,6 +34,23 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 Span::styled("█", default_style()),
                 Span::styled("  [Esc] cancel", dim_style()),
             ]),
+            border_style(),
+        )
+    } else if let Some(ref msg) = app.status_message {
+        (
+            Line::from(vec![
+                Span::styled(" ✓ ", Style::default().fg(NERV_GREEN)),
+                Span::styled(msg.clone(), default_style().fg(NERV_WHITE)),
+                Span::styled("  [R] refresh", dim_style()),
+            ]),
+            border_style(),
+        )
+    } else if let Some(ref msg) = app.message {
+        (
+            Line::from(Span::styled(
+                format!(" {}", msg),
+                default_style().fg(NERV_GREEN),
+            )),
             border_style(),
         )
     } else if let Some(ref err) = app.error {
@@ -46,7 +71,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             border_style(),
         )
     } else {
-        let hint = " j/k↕  SPC:expand  Tab⇄  f:FILTER  v:GRAPH  R:REFRESH  /:SEARCH  c:CLAIM  x:CLOSE  o:REOPEN  q:ABORT";
+        let hint = " j/k↕  SPC:expand  Tab⇄  f:FILTER  v:GRAPH  R:REFRESH  /:SEARCH  c:CLAIM  x:CLOSE  o:REOPEN  n:NEW  q:ABORT";
         (Line::from(Span::styled(hint, dim_style())), border_style())
     };
 
