@@ -1,0 +1,13 @@
+{
+  "last_dolt_commit": "lkr7fqd9pbk67h5limi216etk4ua2fup",
+  "last_event_id": 0,
+  "timestamp": "2026-03-13T05:08:22.7556635Z",
+  "counts": {
+    "issues": 27,
+    "events": 97,
+    "comments": 0,
+    "dependencies": 53,
+    "labels": 0,
+    "config": 11
+  }
+}
