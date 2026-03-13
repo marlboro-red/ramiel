@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use crossterm::{
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{self, Event, KeyCode, KeyEventKind},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -16,7 +16,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use tokio::sync::mpsc;
 use tokio::time;
 
-use app::{App, AppEvent, AppMode, CreateField, Focus, ViewMode};
+use app::{App, AppEvent, Focus, PendingAction};
 
 struct TerminalGuard;
 
@@ -60,6 +60,9 @@ async fn main() -> Result<()> {
             app.handle_event(event);
         }
 
+        // Auto-clear stale action messages
+        app.tick_action_message();
+
         // Handle crossterm input with a short poll timeout
         if event::poll(tick_rate)? {
             if let Event::Key(key) = event::read()? {
@@ -67,140 +70,27 @@ async fn main() -> Result<()> {
                     continue;
                 }
 
-                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-
-                if app.adding_comment {
-                    match key.code {
-                        KeyCode::Esc => {
-                            app.adding_comment = false;
-                            app.comment_input.clear();
-                            app.comment_error = None;
-                        }
-                        KeyCode::Enter if ctrl => {
-                            let body = app.comment_input.trim().to_string();
-                            if body.is_empty() {
-                                app.comment_error = Some("Comment cannot be empty".to_string());
-                            } else if let Some(task) = app.selected_task() {
-                                let id = task.id.clone();
-                                let tx = app.tx.clone();
-                                tokio::spawn(async move {
-                                    match crate::beads::add_comment(&id, &body).await {
-                                        Ok(()) => {
-                                            let _ = tx.send(AppEvent::CommentAdded(id)).await;
-                                        }
-                                        Err(e) => {
-                                            let _ = tx.send(AppEvent::CommentFailed(e.to_string())).await;
-                                        }
-                                    }
-                                });
-                            }
-                        }
-                        KeyCode::Enter => {
-                            app.comment_input.push('\n');
-                        }
-                        KeyCode::Backspace => {
-                            app.comment_input.pop();
-                            app.comment_error = None;
-                        }
-                        KeyCode::Char(c) => {
-                            app.comment_input.push(c);
-                            app.comment_error = None;
-                        }
-                        _ => {}
-                    }
-                } else if app.mode == AppMode::Creating {
-                    match key.code {
-                        KeyCode::Esc => {
-                            app.close_create_modal();
-                        }
-                        KeyCode::Tab => {
-                            if let Some(ref mut form) = app.create_form {
-                                let next = form.focused_field.next();
-                                form.focused_field = next;
-                            }
-                        }
-                        KeyCode::BackTab => {
-                            if let Some(ref mut form) = app.create_form {
-                                let prev = form.focused_field.prev();
-                                form.focused_field = prev;
-                            }
-                        }
-                        KeyCode::Enter if ctrl => {
-                            app.submit_create_form();
-                        }
-                        KeyCode::Char('s') if ctrl => {
-                            app.submit_create_form();
-                        }
-                        KeyCode::Enter => {
-                            let is_desc = app
-                                .create_form
-                                .as_ref()
-                                .map_or(false, |f| f.focused_field == CreateField::Description);
-                            if is_desc {
-                                if let Some(ref mut form) = app.create_form {
-                                    form.insert_char_at_focused('\n');
-                                }
-                            } else {
-                                app.submit_create_form();
-                            }
-                        }
-                        KeyCode::Left => {
-                            if let Some(ref mut form) = app.create_form {
-                                match form.focused_field {
-                                    CreateField::IssueType => form.cycle_type_prev(),
-                                    CreateField::Priority => form.cycle_priority_prev(),
-                                    _ => form.move_cursor_left_focused(),
+                if app.pending_action.is_some() {
+                    // Confirmation / reason-input mode
+                    match &app.pending_action {
+                        Some(PendingAction::CloseWithReason(_, _, _)) => match key.code {
+                            KeyCode::Enter => app.confirm_action(),
+                            KeyCode::Esc => app.cancel_action(),
+                            KeyCode::Backspace => app.reason_backspace(),
+                            KeyCode::Char(c) => app.reason_push(c),
+                            _ => {}
+                        },
+                        Some(_) => match key.code {
+                            KeyCode::Char('y') => app.confirm_action(),
+                            KeyCode::Char('n') | KeyCode::Esc => app.cancel_action(),
+                            KeyCode::Char('r') => {
+                                if matches!(app.pending_action, Some(PendingAction::Close(_, _))) {
+                                    app.start_reason_input();
                                 }
                             }
-                        }
-                        KeyCode::Right => {
-                            if let Some(ref mut form) = app.create_form {
-                                match form.focused_field {
-                                    CreateField::IssueType => form.cycle_type_next(),
-                                    CreateField::Priority => form.cycle_priority_next(),
-                                    _ => form.move_cursor_right_focused(),
-                                }
-                            }
-                        }
-                        KeyCode::Char('h') if !ctrl => {
-                            if let Some(ref mut form) = app.create_form {
-                                match form.focused_field {
-                                    CreateField::IssueType => form.cycle_type_prev(),
-                                    CreateField::Priority => form.cycle_priority_prev(),
-                                    _ => form.insert_char_at_focused('h'),
-                                }
-                            }
-                        }
-                        KeyCode::Char('l') if !ctrl => {
-                            if let Some(ref mut form) = app.create_form {
-                                match form.focused_field {
-                                    CreateField::IssueType => form.cycle_type_next(),
-                                    CreateField::Priority => form.cycle_priority_next(),
-                                    _ => form.insert_char_at_focused('l'),
-                                }
-                            }
-                        }
-                        KeyCode::Home => {
-                            if let Some(ref mut form) = app.create_form {
-                                form.move_cursor_home_focused();
-                            }
-                        }
-                        KeyCode::End => {
-                            if let Some(ref mut form) = app.create_form {
-                                form.move_cursor_end_focused();
-                            }
-                        }
-                        KeyCode::Backspace => {
-                            if let Some(ref mut form) = app.create_form {
-                                form.delete_char_before_focused();
-                            }
-                        }
-                        KeyCode::Char(c) if !ctrl => {
-                            if let Some(ref mut form) = app.create_form {
-                                form.insert_char_at_focused(c);
-                            }
-                        }
-                        _ => {}
+                            _ => {}
+                        },
+                        None => {}
                     }
                 } else if app.search_mode {
                     match key.code {
@@ -239,10 +129,7 @@ async fn main() -> Result<()> {
                                 if app.selected_idx != prev {
                                     if let Some(task) = app.selected_task() {
                                         let id = task.id.clone();
-                                        app.fetch_detail(id.clone());
-                                        if app.view_mode == ViewMode::Comments {
-                                            app.fetch_comments(id);
-                                        }
+                                        app.fetch_detail(id);
                                     }
                                 }
                             }
@@ -256,10 +143,7 @@ async fn main() -> Result<()> {
                                 if app.selected_idx != prev {
                                     if let Some(task) = app.selected_task() {
                                         let id = task.id.clone();
-                                        app.fetch_detail(id.clone());
-                                        if app.view_mode == ViewMode::Comments {
-                                            app.fetch_comments(id);
-                                        }
+                                        app.fetch_detail(id);
                                     }
                                 }
                             }
@@ -268,20 +152,14 @@ async fn main() -> Result<()> {
                             app.jump_top();
                             if let Some(task) = app.selected_task() {
                                 let id = task.id.clone();
-                                app.fetch_detail(id.clone());
-                                if app.view_mode == ViewMode::Comments {
-                                    app.fetch_comments(id);
-                                }
+                                app.fetch_detail(id);
                             }
                         }
                         KeyCode::Char('G') => {
                             app.jump_bottom();
                             if let Some(task) = app.selected_task() {
                                 let id = task.id.clone();
-                                app.fetch_detail(id.clone());
-                                if app.view_mode == ViewMode::Comments {
-                                    app.fetch_comments(id);
-                                }
+                                app.fetch_detail(id);
                             }
                         }
                         KeyCode::Tab => {
@@ -293,19 +171,7 @@ async fn main() -> Result<()> {
                         KeyCode::Char('v') => {
                             app.toggle_view();
                         }
-                        KeyCode::Char('C') => {
-                            app.message = None;
-                            app.toggle_comments();
-                        }
-                        KeyCode::Char('a') => {
-                            if app.view_mode == ViewMode::Comments {
-                                app.adding_comment = true;
-                                app.comment_input.clear();
-                                app.comment_error = None;
-                            }
-                        }
                         KeyCode::Char('R') => {
-                            app.status_message = None;
                             app.trigger_refresh();
                         }
                         KeyCode::Char(' ') => {
@@ -321,16 +187,20 @@ async fn main() -> Result<()> {
                             app.search.clear();
                         }
                         KeyCode::Esc => {
+                            app.action_message = None;
                             app.search.clear();
                             app.selected_idx = 0;
                             app.detail = None;
-                            app.message = None;
                         }
-                        KeyCode::Char('n') => {
-                            app.open_create_modal();
+                        // Lifecycle actions
+                        KeyCode::Char('c') => {
+                            app.initiate_action(PendingAction::Claim);
                         }
-                        KeyCode::Char('N') => {
-                            app.open_create_modal_with_parent();
+                        KeyCode::Char('x') => {
+                            app.initiate_action(PendingAction::Close);
+                        }
+                        KeyCode::Char('o') => {
+                            app.initiate_action(PendingAction::Reopen);
                         }
                         _ => {}
                     }

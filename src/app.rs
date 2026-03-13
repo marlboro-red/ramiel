@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 use crate::models::{Comment, Task, TaskDetail};
@@ -259,6 +260,15 @@ pub enum AppEvent {
     Error(String),
     TaskCreated(String),
     CreateFailed(String),
+    ActionCompleted(String, bool), // (message, is_success)
+}
+
+#[derive(Debug, Clone)]
+pub enum PendingAction {
+    Claim(String, String),               // (id, title)
+    Close(String, String),               // (id, title)
+    CloseWithReason(String, String, String), // (id, title, reason_text)
+    Reopen(String, String),              // (id, title)
 }
 
 /// A single visible row in the tree list.
@@ -306,6 +316,10 @@ pub struct App {
     pub loading: bool,
     pub error: Option<String>,
 
+    // Lifecycle action state
+    pub pending_action: Option<PendingAction>,
+    pub action_message: Option<(String, bool, Instant)>, // (msg, is_success, when)
+
     // Channels
     pub tx: mpsc::Sender<AppEvent>,
     pub rx: mpsc::Receiver<AppEvent>,
@@ -336,6 +350,8 @@ impl App {
             message: None,
             loading: true,
             error: None,
+            pending_action: None,
+            action_message: None,
             tx,
             rx,
         }
@@ -562,6 +578,136 @@ impl App {
         });
     }
 
+
+    // ── Lifecycle action helpers ──────────────────────────────────────────
+
+    /// Initiate a claim, close, or reopen confirmation for the selected task.
+    pub fn initiate_action(&mut self, make_action: impl FnOnce(String, String) -> PendingAction) {
+        if let Some(task) = self.selected_task() {
+            let id = task.id.clone();
+            let title = task.title.clone();
+            self.pending_action = Some(make_action(id, title));
+            self.action_message = None;
+        }
+    }
+
+    /// Switch Close → CloseWithReason to start reason text entry.
+    pub fn start_reason_input(&mut self) {
+        if let Some(PendingAction::Close(id, title)) = self.pending_action.take() {
+            self.pending_action = Some(PendingAction::CloseWithReason(id, title, String::new()));
+        }
+    }
+
+    pub fn reason_push(&mut self, c: char) {
+        if let Some(PendingAction::CloseWithReason(_, _, ref mut reason)) = self.pending_action {
+            reason.push(c);
+        }
+    }
+
+    pub fn reason_backspace(&mut self) {
+        if let Some(PendingAction::CloseWithReason(_, _, ref mut reason)) = self.pending_action {
+            reason.pop();
+        }
+    }
+
+    pub fn cancel_action(&mut self) {
+        self.pending_action = None;
+    }
+
+    /// Execute the confirmed action asynchronously.
+    pub fn confirm_action(&mut self) {
+        match self.pending_action.take() {
+            Some(PendingAction::Claim(id, _)) => {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    match crate::beads::claim_task(&id).await {
+                        Ok(_) => {
+                            let _ = tx
+                                .send(AppEvent::ActionCompleted(
+                                    format!("✓ Claimed {}", id),
+                                    true,
+                                ))
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = tx
+                                .send(AppEvent::ActionCompleted(format!("✗ {}", e), false))
+                                .await;
+                        }
+                    }
+                });
+            }
+            Some(PendingAction::Close(id, _)) => {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    match crate::beads::close_task(&id, None).await {
+                        Ok(unblocked) => {
+                            let mut msg = format!("✓ Closed {}", id);
+                            if !unblocked.is_empty() {
+                                msg.push_str(&format!(" | Unblocked: {}", unblocked.join(", ")));
+                            }
+                            let _ = tx.send(AppEvent::ActionCompleted(msg, true)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx
+                                .send(AppEvent::ActionCompleted(format!("✗ {}", e), false))
+                                .await;
+                        }
+                    }
+                });
+            }
+            Some(PendingAction::CloseWithReason(id, _, reason)) => {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    match crate::beads::close_task(&id, Some(&reason)).await {
+                        Ok(unblocked) => {
+                            let mut msg = format!("✓ Closed {}", id);
+                            if !unblocked.is_empty() {
+                                msg.push_str(&format!(" | Unblocked: {}", unblocked.join(", ")));
+                            }
+                            let _ = tx.send(AppEvent::ActionCompleted(msg, true)).await;
+                        }
+                        Err(e) => {
+                            let _ = tx
+                                .send(AppEvent::ActionCompleted(format!("✗ {}", e), false))
+                                .await;
+                        }
+                    }
+                });
+            }
+            Some(PendingAction::Reopen(id, _)) => {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    match crate::beads::reopen_task(&id).await {
+                        Ok(_) => {
+                            let _ = tx
+                                .send(AppEvent::ActionCompleted(
+                                    format!("✓ Reopened {}", id),
+                                    true,
+                                ))
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = tx
+                                .send(AppEvent::ActionCompleted(format!("✗ {}", e), false))
+                                .await;
+                        }
+                    }
+                });
+            }
+            None => {}
+        }
+    }
+
+    /// Clear action_message if it has been showing for more than 5 seconds.
+    pub fn tick_action_message(&mut self) {
+        if let Some((_, _, when)) = self.action_message {
+            if when.elapsed().as_secs() >= 5 {
+                self.action_message = None;
+            }
+        }
+    }
+
     /// Reload all filter caches in parallel.
     pub fn trigger_refresh(&mut self) {
         self.loading = true;
@@ -727,6 +873,12 @@ impl App {
             }
             AppEvent::Error(msg) => {
                 self.error = Some(msg);
+            }
+            AppEvent::ActionCompleted(msg, is_success) => {
+                self.action_message = Some((msg, is_success, Instant::now()));
+                if is_success {
+                    self.trigger_refresh();
+                }
             }
             AppEvent::TaskCreated(id) => {
                 self.mode = AppMode::Browsing;

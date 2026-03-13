@@ -3,6 +3,43 @@ use tokio::process::Command;
 
 use crate::models::{Comment, Task, TaskDetail};
 
+pub async fn claim_task(id: &str) -> Result<()> {
+    run_bd(&["update", id, "--claim"]).await.map(|_| ())
+}
+
+pub async fn close_task(id: &str, reason: Option<&str>) -> Result<Vec<String>> {
+    let mut cmd = Command::new("bd");
+    cmd.arg("close").arg(id).arg("--suggest-next").arg("--json");
+    if let Some(r) = reason {
+        cmd.arg("--reason").arg(r);
+    }
+
+    let output = cmd.output().await.context("failed to run bd close")?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("bd close failed: {}", stderr.trim());
+    }
+
+    // Parse stdout for newly unblocked task IDs
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let unblocked = serde_json::from_str::<Vec<serde_json::Value>>(&stdout)
+        .ok()
+        .map(|tasks| {
+            tasks
+                .iter()
+                .filter_map(|t| t.get("id")?.as_str().map(|s| s.to_string()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Ok(unblocked)
+}
+
+pub async fn reopen_task(id: &str) -> Result<()> {
+    run_bd(&["reopen", id]).await.map(|_| ())
+}
+
 async fn run_bd(args: &[&str]) -> Result<String> {
     let output = Command::new("bd")
         .args(args)
