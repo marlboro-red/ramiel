@@ -275,8 +275,10 @@ async fn main() -> Result<()> {
                                     if let Some(task) = app.selected_task() {
                                         let id = task.id.clone();
                                         app.fetch_detail(id.clone());
-                                        if app.view_mode == ViewMode::Comments {
-                                            app.fetch_comments(id);
+                                        match app.view_mode {
+                                            ViewMode::Comments => app.fetch_comments(id),
+                                            ViewMode::Timeline => app.fetch_timeline(id),
+                                            _ => {}
                                         }
                                     }
                                 }
@@ -292,8 +294,10 @@ async fn main() -> Result<()> {
                                     if let Some(task) = app.selected_task() {
                                         let id = task.id.clone();
                                         app.fetch_detail(id.clone());
-                                        if app.view_mode == ViewMode::Comments {
-                                            app.fetch_comments(id);
+                                        match app.view_mode {
+                                            ViewMode::Comments => app.fetch_comments(id),
+                                            ViewMode::Timeline => app.fetch_timeline(id),
+                                            _ => {}
                                         }
                                     }
                                 }
@@ -304,8 +308,10 @@ async fn main() -> Result<()> {
                             if let Some(task) = app.selected_task() {
                                 let id = task.id.clone();
                                 app.fetch_detail(id.clone());
-                                if app.view_mode == ViewMode::Comments {
-                                    app.fetch_comments(id);
+                                match app.view_mode {
+                                    ViewMode::Comments => app.fetch_comments(id),
+                                    ViewMode::Timeline => app.fetch_timeline(id),
+                                    _ => {}
                                 }
                             }
                         }
@@ -314,8 +320,10 @@ async fn main() -> Result<()> {
                             if let Some(task) = app.selected_task() {
                                 let id = task.id.clone();
                                 app.fetch_detail(id.clone());
-                                if app.view_mode == ViewMode::Comments {
-                                    app.fetch_comments(id);
+                                match app.view_mode {
+                                    ViewMode::Comments => app.fetch_comments(id),
+                                    ViewMode::Timeline => app.fetch_timeline(id),
+                                    _ => {}
                                 }
                             }
                         }

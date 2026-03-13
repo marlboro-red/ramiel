@@ -57,3 +57,40 @@ pub struct Comment {
     pub body: String,
     pub created_at: Option<String>,
 }
+
+/// One entry in `bd history <id> --json`
+#[allow(dead_code)]
+#[derive(Deserialize, Debug, Clone)]
+pub struct HistoryEntry {
+    #[serde(rename = "CommitHash")]
+    pub commit_hash: String,
+    #[serde(rename = "Committer")]
+    pub committer: String,
+    #[serde(rename = "CommitDate")]
+    pub commit_date: String,
+    #[serde(rename = "Issue")]
+    pub issue: HistorySnapshot,
+}
+
+/// Minimal issue fields needed for diffing history snapshots
+#[allow(dead_code)]
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct HistorySnapshot {
+    pub status: Option<String>,
+    pub priority: Option<i64>,
+    pub owner: Option<String>,
+    pub assignee: Option<String>,
+    pub closed_at: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// A single entry in the unified activity timeline
+#[derive(Debug, Clone)]
+pub struct TimelineEntry {
+    pub timestamp: String,
+    pub entry_type: String, // "created", "status_changed", "comment", etc.
+    pub actor: Option<String>,
+    pub summary: String,
+    pub detail: Option<String>,
+    pub body: Option<String>, // comment body only
+}

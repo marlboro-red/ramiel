@@ -6,6 +6,7 @@ pub mod header;
 pub mod status_bar;
 pub mod task_list;
 pub mod theme;
+pub mod timeline;
 
 use ratatui::{
     layout::{Constraint, Direction, Layout},
@@ -39,6 +40,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         ViewMode::Detail => detail::render(frame, panels[1], app),
         ViewMode::Graph => graph::render(frame, panels[1], app),
         ViewMode::Comments => comments::render(frame, panels[1], app),
+        ViewMode::Timeline => timeline::render(frame, panels[1], app),
     }
 
     status_bar::render(frame, chunks[2], app);

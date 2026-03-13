@@ -1,9 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
 use tokio::sync::mpsc;
-use chrono::{NaiveDate, Utc};
 
-use crate::models::{Comment, Task, TaskDetail};
+use crate::models::{Comment, HistoryEntry, Task, TaskDetail, TimelineEntry};
 
 pub const ISSUE_TYPES: &[&str] = &["task", "bug", "feature", "chore", "epic", "decision"];
 pub const PRIORITIES: &[&str] = &["P0", "P1", "P2", "P3", "P4"];
@@ -26,6 +24,7 @@ pub enum ViewMode {
     Detail,
     Graph,
     Comments,
+    Timeline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)]
@@ -71,83 +70,6 @@ const ALL_FILTERS: [ViewFilter; FILTER_COUNT] = [
     ViewFilter::InProgress,
     ViewFilter::Blocked,
     ViewFilter::All,
-];
-
-#[derive(Debug, Clone, PartialEq, Eq, Copy)]
-pub enum SortField {
-    Priority,
-    Created,
-    Updated,
-    Title,
-    Id,
-}
-
-impl SortField {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Priority => Self::Created,
-            Self::Created => Self::Updated,
-            Self::Updated => Self::Title,
-            Self::Title => Self::Id,
-            Self::Id => Self::Priority,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Priority => "PRI",
-            Self::Created => "CRE",
-            Self::Updated => "UPD",
-            Self::Title => "TTL",
-            Self::Id => "ID",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Copy)]
-pub enum PriorityFilter {
-    Exact(u8),
-    UpTo(u8),
-}
-
-impl PriorityFilter {
-    pub fn label(self) -> String {
-        match self {
-            Self::Exact(n) => format!("P{}", n),
-            Self::UpTo(n) => format!("≤P{}", n),
-        }
-    }
-
-    pub fn matches(self, priority: Option<i64>) -> bool {
-        match self {
-            Self::Exact(n) => priority == Some(n as i64),
-            Self::UpTo(n) => priority.map_or(false, |p| p <= n as i64),
-        }
-    }
-}
-
-pub fn next_priority_filter(current: Option<PriorityFilter>) -> Option<PriorityFilter> {
-    match current {
-        None => Some(PriorityFilter::Exact(0)),
-        Some(PriorityFilter::Exact(0)) => Some(PriorityFilter::Exact(1)),
-        Some(PriorityFilter::Exact(1)) => Some(PriorityFilter::Exact(2)),
-        Some(PriorityFilter::Exact(2)) => Some(PriorityFilter::Exact(3)),
-        Some(PriorityFilter::Exact(3)) => Some(PriorityFilter::Exact(4)),
-        Some(PriorityFilter::Exact(4)) => Some(PriorityFilter::UpTo(1)),
-        Some(PriorityFilter::UpTo(1)) => Some(PriorityFilter::UpTo(2)),
-        Some(PriorityFilter::UpTo(2)) => None,
-        Some(_) => None,
-    }
-}
-
-pub const TYPE_CYCLE: &[Option<&str>] = &[
-    None,
-    Some("bug"),
-    Some("task"),
-    Some("feature"),
-    Some("epic"),
-    Some("chore"),
-    Some("decision"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -329,25 +251,120 @@ fn move_cursor_right(s: &str, cursor: &mut usize) {
     }
 }
 
+/// Build a unified, chronologically sorted timeline from history diffs and comments.
+fn build_timeline(history: Vec<HistoryEntry>, comments: Vec<Comment>) -> Vec<TimelineEntry> {
+    let mut entries: Vec<TimelineEntry> = Vec::new();
+
+    // bd history returns newest-first; reverse to oldest-first for diffing
+    let mut history = history;
+    history.reverse();
+
+    for (i, h) in history.iter().enumerate() {
+        let ts = h.commit_date.clone();
+        let actor = Some(h.committer.clone());
+
+        if i == 0 {
+            entries.push(TimelineEntry {
+                timestamp: ts,
+                entry_type: "created".to_string(),
+                actor,
+                summary: "Task created".to_string(),
+                detail: None,
+                body: None,
+            });
+        } else {
+            let prev = &history[i - 1].issue;
+            let curr = &h.issue;
+
+            if prev.status != curr.status {
+                if let Some(ref new_s) = curr.status {
+                    entries.push(TimelineEntry {
+                        timestamp: ts.clone(),
+                        entry_type: "status_changed".to_string(),
+                        actor: actor.clone(),
+                        summary: format!("Status → {}", new_s),
+                        detail: prev.status.clone().map(|s| format!("was: {}", s)),
+                        body: None,
+                    });
+                }
+            }
+
+            if prev.priority != curr.priority {
+                if let Some(new_p) = curr.priority {
+                    entries.push(TimelineEntry {
+                        timestamp: ts.clone(),
+                        entry_type: "priority_changed".to_string(),
+                        actor: actor.clone(),
+                        summary: format!("Priority → P{}", new_p),
+                        detail: prev.priority.map(|p| format!("was: P{}", p)),
+                        body: None,
+                    });
+                }
+            }
+
+            if prev.owner != curr.owner {
+                entries.push(TimelineEntry {
+                    timestamp: ts.clone(),
+                    entry_type: "owner_changed".to_string(),
+                    actor: actor.clone(),
+                    summary: format!(
+                        "Owner → {}",
+                        curr.owner.as_deref().unwrap_or("unassigned")
+                    ),
+                    detail: prev.owner.clone().map(|o| format!("was: {}", o)),
+                    body: None,
+                });
+            }
+
+            if prev.notes != curr.notes && curr.notes.is_some() {
+                entries.push(TimelineEntry {
+                    timestamp: ts.clone(),
+                    entry_type: "notes_updated".to_string(),
+                    actor: actor.clone(),
+                    summary: "Notes updated".to_string(),
+                    detail: None,
+                    body: None,
+                });
+            }
+
+            if prev.closed_at.is_none() && curr.closed_at.is_some() {
+                entries.push(TimelineEntry {
+                    timestamp: ts.clone(),
+                    entry_type: "closed".to_string(),
+                    actor: actor.clone(),
+                    summary: "Task closed".to_string(),
+                    detail: None,
+                    body: None,
+                });
+            }
+        }
+    }
+
+    for comment in comments {
+        entries.push(TimelineEntry {
+            timestamp: comment.created_at.clone().unwrap_or_default(),
+            entry_type: "comment".to_string(),
+            actor: comment.author.clone(),
+            summary: "Comment".to_string(),
+            detail: None,
+            body: Some(comment.body.clone()),
+        });
+    }
+
+    entries.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    entries
+}
+
 pub enum AppEvent {
     FilterLoaded(ViewFilter, Vec<Task>),
     DetailLoaded(Box<TaskDetail>),
     CommentsLoaded(String, Vec<Comment>),
     CommentAdded(String),
     CommentFailed(String),
+    TimelineLoaded(String, Vec<TimelineEntry>),
     Error(String),
     TaskCreated(String),
     CreateFailed(String),
-    ActionCompleted(String, bool), // (message, is_success)
-    UserLoaded(String),
-}
-
-#[derive(Debug, Clone)]
-pub enum PendingAction {
-    Claim(String, String),               // (id, title)
-    Close(String, String),               // (id, title)
-    CloseWithReason(String, String, String), // (id, title, reason_text)
-    Reopen(String, String),              // (id, title)
 }
 
 /// A single visible row in the tree list.
@@ -361,8 +378,7 @@ pub struct TreeItem {
 
 pub struct App {
     // Per-filter caches — loaded once at startup, only replaced on 'r'
-    pub raw_cache: [Option<Vec<Task>>; FILTER_COUNT],
-    pub visible_cache: Vec<Task>,
+    pub cache: [Option<Vec<Task>>; FILTER_COUNT],
     pub loads_done: usize,
 
     pub detail: Option<Box<TaskDetail>>,
@@ -376,15 +392,6 @@ pub struct App {
     pub filter: ViewFilter,
     pub search: String,
     pub search_mode: bool,
-
-    // Filter/sort state
-    pub sort_field: SortField,
-    pub sort_ascending: bool,
-    pub priority_filter: Option<PriorityFilter>,
-    pub type_filter: Option<String>,
-    pub my_tasks: bool,
-    pub overdue_only: bool,
-    pub current_user: Option<String>,
 
     // App mode (browsing vs creating)
     pub mode: AppMode,
@@ -401,13 +408,12 @@ pub struct App {
     pub comment_error: Option<String>,
     pub message: Option<String>,
 
+    // Timeline state
+    pub timeline_cache: HashMap<String, Vec<TimelineEntry>>,
+
     // Async state
     pub loading: bool,
     pub error: Option<String>,
-
-    // Lifecycle action state
-    pub pending_action: Option<PendingAction>,
-    pub action_message: Option<(String, bool, Instant)>, // (msg, is_success, when)
 
     // Channels
     pub tx: mpsc::Sender<AppEvent>,
@@ -417,8 +423,7 @@ pub struct App {
 impl App {
     pub fn new(tx: mpsc::Sender<AppEvent>, rx: mpsc::Receiver<AppEvent>) -> Self {
         Self {
-            raw_cache: Default::default(),
-            visible_cache: Vec::new(),
+            cache: Default::default(),
             loads_done: 0,
             detail: None,
             detail_cache: HashMap::new(),
@@ -429,13 +434,6 @@ impl App {
             filter: ViewFilter::Ready,
             search: String::new(),
             search_mode: false,
-            sort_field: SortField::Priority,
-            sort_ascending: true,
-            priority_filter: None,
-            type_filter: None,
-            my_tasks: false,
-            overdue_only: false,
-            current_user: None,
             mode: AppMode::Browsing,
             create_form: None,
             status_message: None,
@@ -445,98 +443,19 @@ impl App {
             comment_input: String::new(),
             comment_error: None,
             message: None,
+            timeline_cache: HashMap::new(),
             loading: true,
             error: None,
-            pending_action: None,
-            action_message: None,
             tx,
             rx,
         }
     }
 
-    /// Tasks for the current filter after all filters/sort applied.
+    /// Tasks for the current filter (unfiltered).
     pub fn current_tasks(&self) -> &[Task] {
-        &self.visible_cache
-    }
-
-    /// Total unfiltered count for current filter (for header display).
-    pub fn raw_task_count(&self) -> usize {
-        self.raw_cache[self.filter.index()]
+        self.cache[self.filter.index()]
             .as_deref()
             .unwrap_or(&[])
-            .len()
-    }
-
-    /// Recompute visible_cache from raw_cache applying all active filters and sort.
-    fn recompute_visible(&mut self) {
-        let raw: Vec<Task> = self.raw_cache[self.filter.index()]
-            .as_deref()
-            .unwrap_or(&[])
-            .to_vec();
-
-        let today = Utc::now().date_naive();
-        let priority_filter = self.priority_filter;
-        let type_filter = self.type_filter.clone();
-        let my_tasks = self.my_tasks;
-        let overdue_only = self.overdue_only;
-        let current_user = self.current_user.clone();
-        let sort_field = self.sort_field;
-        let sort_ascending = self.sort_ascending;
-
-        let mut visible: Vec<Task> = raw.into_iter().filter(|t| {
-            if let Some(pf) = priority_filter {
-                if !pf.matches(t.priority) {
-                    return false;
-                }
-            }
-            if let Some(ref tf) = type_filter {
-                if t.issue_type.as_deref() != Some(tf.as_str()) {
-                    return false;
-                }
-            }
-            if my_tasks {
-                let matches = current_user.as_deref()
-                    .map_or(false, |u| t.owner.as_deref() == Some(u));
-                if !matches {
-                    return false;
-                }
-            }
-            if overdue_only {
-                match t.due.as_deref()
-                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-                {
-                    Some(due_date) => {
-                        if due_date >= today {
-                            return false;
-                        }
-                    }
-                    None => return false,
-                }
-            }
-            true
-        }).collect();
-
-        visible.sort_by(|a, b| {
-            let ord = match sort_field {
-                SortField::Priority => {
-                    let pa = a.priority.unwrap_or(999);
-                    let pb = b.priority.unwrap_or(999);
-                    pa.cmp(&pb)
-                }
-                SortField::Created => a.created_at.as_deref().unwrap_or("")
-                    .cmp(b.created_at.as_deref().unwrap_or("")),
-                SortField::Updated => a.updated_at.as_deref().unwrap_or("")
-                    .cmp(b.updated_at.as_deref().unwrap_or("")),
-                SortField::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
-                SortField::Id => a.id.cmp(&b.id),
-            };
-            if sort_ascending { ord } else { ord.reverse() }
-        });
-
-        self.visible_cache = visible;
-        self.selected_idx = 0;
-        self.detail = None;
-        self.detail_scroll = 0;
     }
 
     /// Build the visible tree items for the task list, respecting search and expand state.
@@ -621,7 +540,7 @@ impl App {
 
     /// Set of task IDs that appear in the Blocked filter cache.
     pub fn blocked_ids(&self) -> HashSet<&str> {
-        self.raw_cache[ViewFilter::Blocked.index()]
+        self.cache[ViewFilter::Blocked.index()]
             .as_deref()
             .unwrap_or(&[])
             .iter()
@@ -697,63 +616,13 @@ impl App {
     /// Switch filter instantly — no fetch, uses cached data.
     pub fn cycle_filter(&mut self) {
         self.filter = self.filter.next();
-        self.recompute_visible();
+        self.selected_idx = 0;
+        self.detail = None;
+        self.detail_scroll = 0;
         if let Some(task) = self.selected_task() {
             let id = task.id.clone();
             self.fetch_detail(id);
         }
-    }
-
-    pub fn cycle_sort(&mut self) {
-        self.sort_field = self.sort_field.next();
-        self.recompute_visible();
-    }
-
-    pub fn reverse_sort(&mut self) {
-        self.sort_ascending = !self.sort_ascending;
-        self.recompute_visible();
-    }
-
-    pub fn cycle_priority_filter(&mut self) {
-        self.priority_filter = next_priority_filter(self.priority_filter);
-        self.recompute_visible();
-    }
-
-    pub fn cycle_type_filter(&mut self) {
-        let current = self.type_filter.as_deref();
-        let idx = TYPE_CYCLE.iter().position(|&x| x == current).unwrap_or(0);
-        let next_idx = (idx + 1) % TYPE_CYCLE.len();
-        self.type_filter = TYPE_CYCLE[next_idx].map(|s| s.to_string());
-        self.recompute_visible();
-    }
-
-    pub fn toggle_my_tasks(&mut self) {
-        self.my_tasks = !self.my_tasks;
-        self.recompute_visible();
-    }
-
-    pub fn toggle_overdue(&mut self) {
-        self.overdue_only = !self.overdue_only;
-        self.recompute_visible();
-    }
-
-    pub fn reset_filters(&mut self) {
-        self.priority_filter = None;
-        self.type_filter = None;
-        self.my_tasks = false;
-        self.overdue_only = false;
-        self.sort_field = SortField::Priority;
-        self.sort_ascending = true;
-        self.recompute_visible();
-    }
-
-    pub fn has_active_filters(&self) -> bool {
-        self.priority_filter.is_some()
-            || self.type_filter.is_some()
-            || self.my_tasks
-            || self.overdue_only
-            || self.sort_field != SortField::Priority
-            || !self.sort_ascending
     }
 
     pub fn scroll_detail_down(&mut self) {
@@ -768,20 +637,25 @@ impl App {
         self.view_mode = match self.view_mode {
             ViewMode::Detail => ViewMode::Graph,
             ViewMode::Graph => ViewMode::Detail,
-            ViewMode::Comments => ViewMode::Detail,
+            ViewMode::Comments | ViewMode::Timeline => ViewMode::Detail,
         };
         self.detail_scroll = 0;
     }
 
+    /// Cycle: Detail/Graph → Comments → Timeline → Detail
     pub fn toggle_comments(&mut self) {
-        if self.view_mode == ViewMode::Comments {
-            self.view_mode = ViewMode::Detail;
-        } else {
-            self.view_mode = ViewMode::Comments;
-            self.detail_scroll = 0;
-            let id = self.selected_task().map(|t| t.id.clone());
-            if let Some(id) = id {
-                self.fetch_comments(id);
+        self.view_mode = match self.view_mode {
+            ViewMode::Comments => ViewMode::Timeline,
+            ViewMode::Timeline => ViewMode::Detail,
+            _ => ViewMode::Comments,
+        };
+        self.detail_scroll = 0;
+        let id = self.selected_task().map(|t| t.id.clone());
+        if let Some(id) = id {
+            match self.view_mode {
+                ViewMode::Comments => self.fetch_comments(id),
+                ViewMode::Timeline => self.fetch_timeline(id),
+                _ => {}
             }
         }
     }
@@ -803,134 +677,24 @@ impl App {
         });
     }
 
-
-    // ── Lifecycle action helpers ──────────────────────────────────────────
-
-    /// Initiate a claim, close, or reopen confirmation for the selected task.
-    pub fn initiate_action(&mut self, make_action: impl FnOnce(String, String) -> PendingAction) {
-        if let Some(task) = self.selected_task() {
-            let id = task.id.clone();
-            let title = task.title.clone();
-            self.pending_action = Some(make_action(id, title));
-            self.action_message = None;
+    pub fn fetch_timeline(&mut self, id: String) {
+        if self.timeline_cache.contains_key(&id) {
+            return;
         }
-    }
-
-    /// Switch Close → CloseWithReason to start reason text entry.
-    pub fn start_reason_input(&mut self) {
-        if let Some(PendingAction::Close(id, title)) = self.pending_action.take() {
-            self.pending_action = Some(PendingAction::CloseWithReason(id, title, String::new()));
-        }
-    }
-
-    pub fn reason_push(&mut self, c: char) {
-        if let Some(PendingAction::CloseWithReason(_, _, ref mut reason)) = self.pending_action {
-            reason.push(c);
-        }
-    }
-
-    pub fn reason_backspace(&mut self) {
-        if let Some(PendingAction::CloseWithReason(_, _, ref mut reason)) = self.pending_action {
-            reason.pop();
-        }
-    }
-
-    pub fn cancel_action(&mut self) {
-        self.pending_action = None;
-    }
-
-    /// Execute the confirmed action asynchronously.
-    pub fn confirm_action(&mut self) {
-        match self.pending_action.take() {
-            Some(PendingAction::Claim(id, _)) => {
-                let tx = self.tx.clone();
-                tokio::spawn(async move {
-                    match crate::beads::claim_task(&id).await {
-                        Ok(_) => {
-                            let _ = tx
-                                .send(AppEvent::ActionCompleted(
-                                    format!("✓ Claimed {}", id),
-                                    true,
-                                ))
-                                .await;
-                        }
-                        Err(e) => {
-                            let _ = tx
-                                .send(AppEvent::ActionCompleted(format!("✗ {}", e), false))
-                                .await;
-                        }
-                    }
-                });
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let history = crate::beads::get_history(&id).await;
+            let comments = crate::beads::get_comments(&id).await;
+            match (history, comments) {
+                (Ok(history), Ok(comments)) => {
+                    let entries = build_timeline(history, comments);
+                    let _ = tx.send(AppEvent::TimelineLoaded(id, entries)).await;
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    let _ = tx.send(AppEvent::Error(e.to_string())).await;
+                }
             }
-            Some(PendingAction::Close(id, _)) => {
-                let tx = self.tx.clone();
-                tokio::spawn(async move {
-                    match crate::beads::close_task(&id, None).await {
-                        Ok(unblocked) => {
-                            let mut msg = format!("✓ Closed {}", id);
-                            if !unblocked.is_empty() {
-                                msg.push_str(&format!(" | Unblocked: {}", unblocked.join(", ")));
-                            }
-                            let _ = tx.send(AppEvent::ActionCompleted(msg, true)).await;
-                        }
-                        Err(e) => {
-                            let _ = tx
-                                .send(AppEvent::ActionCompleted(format!("✗ {}", e), false))
-                                .await;
-                        }
-                    }
-                });
-            }
-            Some(PendingAction::CloseWithReason(id, _, reason)) => {
-                let tx = self.tx.clone();
-                tokio::spawn(async move {
-                    match crate::beads::close_task(&id, Some(&reason)).await {
-                        Ok(unblocked) => {
-                            let mut msg = format!("✓ Closed {}", id);
-                            if !unblocked.is_empty() {
-                                msg.push_str(&format!(" | Unblocked: {}", unblocked.join(", ")));
-                            }
-                            let _ = tx.send(AppEvent::ActionCompleted(msg, true)).await;
-                        }
-                        Err(e) => {
-                            let _ = tx
-                                .send(AppEvent::ActionCompleted(format!("✗ {}", e), false))
-                                .await;
-                        }
-                    }
-                });
-            }
-            Some(PendingAction::Reopen(id, _)) => {
-                let tx = self.tx.clone();
-                tokio::spawn(async move {
-                    match crate::beads::reopen_task(&id).await {
-                        Ok(_) => {
-                            let _ = tx
-                                .send(AppEvent::ActionCompleted(
-                                    format!("✓ Reopened {}", id),
-                                    true,
-                                ))
-                                .await;
-                        }
-                        Err(e) => {
-                            let _ = tx
-                                .send(AppEvent::ActionCompleted(format!("✗ {}", e), false))
-                                .await;
-                        }
-                    }
-                });
-            }
-            None => {}
-        }
-    }
-
-    /// Clear action_message if it has been showing for more than 5 seconds.
-    pub fn tick_action_message(&mut self) {
-        if let Some((_, _, when)) = self.action_message {
-            if when.elapsed().as_secs() >= 5 {
-                self.action_message = None;
-            }
-        }
+        });
     }
 
     /// Reload all filter caches in parallel.
@@ -938,10 +702,10 @@ impl App {
         self.loading = true;
         self.loads_done = 0;
         self.error = None;
-        self.raw_cache = Default::default();
-        self.visible_cache.clear();
+        self.cache = Default::default();
         self.detail_cache.clear();
         self.comments_cache.clear();
+        self.timeline_cache.clear();
 
         for &filter in &ALL_FILTERS {
             let tx = self.tx.clone();
@@ -1063,21 +827,21 @@ impl App {
     pub fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::FilterLoaded(filter, tasks) => {
-                self.raw_cache[filter.index()] = Some(tasks);
+                self.cache[filter.index()] = Some(tasks);
                 self.loads_done += 1;
                 if self.loads_done >= FILTER_COUNT {
                     self.loading = false;
                 }
                 if filter == self.filter {
-                    self.recompute_visible();
+                    let count = self.tree_items().len();
+                    if self.selected_idx >= count && count > 0 {
+                        self.selected_idx = count - 1;
+                    }
                     if let Some(task) = self.selected_task() {
                         let id = task.id.clone();
                         self.fetch_detail(id);
                     }
                 }
-            }
-            AppEvent::UserLoaded(user) => {
-                self.current_user = Some(user);
             }
             AppEvent::DetailLoaded(detail) => {
                 self.detail_cache.insert(detail.id.clone(), detail.clone());
@@ -1097,14 +861,11 @@ impl App {
                 self.comments_cache.remove(&task_id);
                 self.fetch_comments(task_id);
             }
+            AppEvent::TimelineLoaded(task_id, entries) => {
+                self.timeline_cache.insert(task_id, entries);
+            }
             AppEvent::Error(msg) => {
                 self.error = Some(msg);
-            }
-            AppEvent::ActionCompleted(msg, is_success) => {
-                self.action_message = Some((msg, is_success, Instant::now()));
-                if is_success {
-                    self.trigger_refresh();
-                }
             }
             AppEvent::TaskCreated(id) => {
                 self.mode = AppMode::Browsing;
