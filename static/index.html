@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>◈ NERV // BDVIEW</title>
+    <link rel="stylesheet" href="/comments.css">
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            background: #0a0f0a;
+            color: #E8FFE8;
+            font-family: 'Courier New', Courier, monospace;
+            min-height: 100vh;
+        }
+
+        .nav {
+            display: flex;
+            align-items: center;
+            gap: 2rem;
+            padding: 0.75rem 1.5rem;
+            border-bottom: 1px solid #1e3a1e;
+            background: #0d140d;
+        }
+
+        .nav__brand {
+            color: #FF6B00;
+            font-weight: bold;
+            font-size: 0.95rem;
+            letter-spacing: 0.1em;
+        }
+
+        .nav__links {
+            display: flex;
+            gap: 1.5rem;
+            list-style: none;
+        }
+
+        .nav__links a {
+            color: #39FF14;
+            text-decoration: none;
+            font-size: 0.8rem;
+            letter-spacing: 0.08em;
+            opacity: 0.7;
+        }
+
+        .nav__links a:hover { opacity: 1; }
+
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 1.5rem;
+        }
+
+        .demo-controls {
+            display: flex;
+            gap: 0.75rem;
+            align-items: center;
+            margin-bottom: 1rem;
+            padding: 0.75rem 1rem;
+            border: 1px solid #1e3a1e;
+            background: #0d140d;
+            border-radius: 2px;
+        }
+
+        .demo-controls label {
+            font-size: 0.8rem;
+            color: #39FF14;
+        }
+
+        .demo-controls input {
+            background: #0a0f0a;
+            border: 1px solid #1e3a1e;
+            color: #E8FFE8;
+            font-family: inherit;
+            font-size: 0.875rem;
+            padding: 0.3rem 0.5rem;
+            border-radius: 2px;
+            outline: none;
+            flex: 1;
+        }
+
+        .demo-controls input:focus { border-color: #39FF14; }
+
+        .demo-controls button {
+            background: transparent;
+            border: 1px solid #39FF14;
+            color: #39FF14;
+            font-family: inherit;
+            font-size: 0.8rem;
+            padding: 0.3rem 0.75rem;
+            cursor: pointer;
+            border-radius: 2px;
+        }
+
+        .demo-controls button:hover {
+            background: #39FF14;
+            color: #0a0f0a;
+        }
+
+        #comments-mount { margin-top: 0; }
+    </style>
+</head>
+<body>
+    <nav class="nav">
+        <span class="nav__brand">◈ NERV // BDVIEW</span>
+        <ul class="nav__links">
+            <li><a href="#">DASHBOARD</a></li>
+            <li><a href="#">TASKS</a></li>
+            <li><a href="#">GRAPH</a></li>
+            <li><a href="#">EPICS</a></li>
+        </ul>
+    </nav>
+
+    <div class="container">
+        <div class="demo-controls">
+            <label>Task ID:</label>
+            <input type="text" id="task-id-input" placeholder="e.g. bdview-ckk.8" />
+            <button id="load-btn">Load Comments</button>
+        </div>
+
+        <div id="comments-mount"></div>
+    </div>
+
+    <script type="module">
+        import { renderComments } from '/comments.js';
+
+        const input = document.getElementById('task-id-input');
+        const btn = document.getElementById('load-btn');
+        const mount = document.getElementById('comments-mount');
+
+        // Load task from URL hash: /#/task/bdview-ckk.8
+        const hash = location.hash.replace('#', '');
+        const match = hash.match(/\/task\/(.+)/);
+        if (match) {
+            input.value = match[1];
+            renderComments(mount, match[1]);
+        }
+
+        btn.addEventListener('click', () => {
+            const id = input.value.trim();
+            if (!id) return;
+            location.hash = `/task/${id}`;
+            renderComments(mount, id);
+        });
+
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') btn.click();
+        });
+    </script>
+</body>
+</html>

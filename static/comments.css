@@ -1,0 +1,191 @@
+/* ── NGE NERV Theme — Comments Component ─────────────────────────────────── */
+
+:root {
+    --nerv-green: #39FF14;
+    --nerv-orange: #FF6B00;
+    --nerv-amber: #FFB800;
+    --nerv-red: #FF2020;
+    --nerv-purple: #C800FF;
+    --nerv-dim-green: #1A5C0A;
+    --nerv-white: #E8FFE8;
+    --nerv-bg: #0a0f0a;
+    --nerv-panel: #0d140d;
+    --nerv-border: #1e3a1e;
+    --nerv-card-bg: #0f1a0f;
+}
+
+/* ── Section ─────────────────────────────────────────────────────────────── */
+
+.comments-section {
+    border: 1px solid var(--nerv-border);
+    border-radius: 2px;
+    margin-top: 1.5rem;
+    font-family: 'Courier New', Courier, monospace;
+}
+
+.comments-section__heading {
+    font-size: 0.75rem;
+    font-weight: bold;
+    letter-spacing: 0.15em;
+    color: var(--nerv-green);
+    padding: 0.5rem 1rem;
+    border-bottom: 1px solid var(--nerv-border);
+    background: var(--nerv-panel);
+}
+
+/* ── Comment thread ──────────────────────────────────────────────────────── */
+
+.comments-thread {
+    padding: 0.75rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+/* ── Comment card ────────────────────────────────────────────────────────── */
+
+.comment-card {
+    border: 1px solid var(--nerv-border);
+    border-radius: 2px;
+    background: var(--nerv-card-bg);
+    padding: 0.5rem 0.75rem 0.75rem;
+}
+
+.comment-card__header {
+    font-size: 0.75rem;
+    margin-bottom: 0.4rem;
+    line-height: 1.4;
+}
+
+.comment-card__author {
+    color: var(--nerv-green);
+    font-weight: bold;
+}
+
+.comment-card__timestamp {
+    color: #2d6b2d;
+    cursor: default;
+}
+
+.comment-card__body {
+    color: var(--nerv-white);
+    font-size: 0.875rem;
+    white-space: pre-wrap;
+    line-height: 1.5;
+}
+
+/* ── Empty state ─────────────────────────────────────────────────────────── */
+
+.comment-empty {
+    color: #2d6b2d;
+    font-size: 0.8rem;
+    font-style: italic;
+    text-align: center;
+    padding: 1rem 0;
+}
+
+.comment-error {
+    color: var(--nerv-red);
+    font-size: 0.8rem;
+    padding: 0.5rem 0;
+}
+
+/* ── Add comment form ────────────────────────────────────────────────────── */
+
+.comment-form {
+    border-top: 1px solid var(--nerv-border);
+    padding: 0.75rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.comment-form__textarea {
+    width: 100%;
+    min-height: 72px;
+    background: #0a0f0a;
+    border: 1px solid var(--nerv-border);
+    border-radius: 2px;
+    color: var(--nerv-white);
+    font-family: inherit;
+    font-size: 0.875rem;
+    padding: 0.5rem 0.75rem;
+    resize: none;
+    box-sizing: border-box;
+    transition: border-color 0.15s;
+    outline: none;
+}
+
+.comment-form__textarea::placeholder {
+    color: #2d6b2d;
+}
+
+.comment-form__textarea:focus {
+    border-color: var(--nerv-green);
+}
+
+.comment-form__footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.comment-form__error {
+    color: var(--nerv-red);
+    font-size: 0.75rem;
+    flex: 1;
+}
+
+.comment-form__submit {
+    background: transparent;
+    border: 1px solid var(--nerv-green);
+    border-radius: 2px;
+    color: var(--nerv-green);
+    font-family: inherit;
+    font-size: 0.8rem;
+    padding: 0.3rem 0.75rem;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+    letter-spacing: 0.05em;
+}
+
+.comment-form__submit:hover:not(:disabled) {
+    background: var(--nerv-green);
+    color: var(--nerv-bg);
+}
+
+.comment-form__submit:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+/* ── Toast notification ──────────────────────────────────────────────────── */
+
+.comment-toast {
+    position: fixed;
+    bottom: 1.5rem;
+    right: 1.5rem;
+    background: var(--nerv-panel);
+    border: 1px solid var(--nerv-green);
+    color: var(--nerv-green);
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 0.8rem;
+    padding: 0.5rem 1rem;
+    border-radius: 2px;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity 0.2s, transform 0.2s;
+    pointer-events: none;
+    z-index: 9999;
+}
+
+.comment-toast--error {
+    border-color: var(--nerv-red);
+    color: var(--nerv-red);
+}
+
+.comment-toast--visible {
+    opacity: 1;
+    transform: translateY(0);
+}

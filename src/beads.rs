@@ -95,7 +95,7 @@ pub async fn get_comments(id: &str) -> Result<Vec<Comment>> {
 }
 
 pub async fn add_comment(id: &str, body: &str) -> Result<()> {
-    run_bd(&["comments", "add", id, "--body", body])
+    run_bd(&["comments", "add", id, body])
         .await
         .with_context(|| format!("bd comments add {} failed", id))?;
     Ok(())
