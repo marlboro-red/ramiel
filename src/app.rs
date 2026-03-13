@@ -8,6 +8,7 @@ use crate::models::{Comment, HistoryEntry, Task, TaskDetail, TimelineEntry};
 pub const ISSUE_TYPES: &[&str] = &["task", "bug", "feature", "chore", "epic", "decision"];
 pub const PRIORITIES: &[&str] = &["P0", "P1", "P2", "P3", "P4"];
 pub const DEFAULT_PRIORITY_IDX: usize = 2;
+pub const STATUS_VALUES: &[&str] = &["open", "in_progress", "blocked", "deferred", "closed"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Focus {
@@ -19,6 +20,7 @@ pub enum Focus {
 pub enum AppMode {
     Browsing,
     Creating,
+    Editing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +304,172 @@ impl CreateForm {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditField {
+    Title,
+    IssueType,
+    Priority,
+    Status,
+    Parent,
+    Labels,
+    Description,
+    Assignee,
+}
+
+impl EditField {
+    pub fn next(&self) -> Self {
+        match self {
+            Self::Title => Self::IssueType,
+            Self::IssueType => Self::Priority,
+            Self::Priority => Self::Status,
+            Self::Status => Self::Parent,
+            Self::Parent => Self::Labels,
+            Self::Labels => Self::Description,
+            Self::Description => Self::Assignee,
+            Self::Assignee => Self::Title,
+        }
+    }
+
+    pub fn prev(&self) -> Self {
+        match self {
+            Self::Title => Self::Assignee,
+            Self::IssueType => Self::Title,
+            Self::Priority => Self::IssueType,
+            Self::Status => Self::Priority,
+            Self::Parent => Self::Status,
+            Self::Labels => Self::Parent,
+            Self::Description => Self::Labels,
+            Self::Assignee => Self::Description,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EditForm {
+    pub task_id: String,
+    // Current (editable) values
+    pub title: String,
+    pub title_cursor: usize,
+    pub issue_type_idx: usize,
+    pub priority_idx: usize,
+    pub status_idx: usize,
+    pub parent: String,
+    pub parent_cursor: usize,
+    pub labels: String,
+    pub labels_cursor: usize,
+    pub description: String,
+    pub desc_cursor: usize,
+    pub assignee: String,
+    pub assignee_cursor: usize,
+    pub focused_field: EditField,
+    pub error: Option<String>,
+    pub submitting: bool,
+    // Original values for diff
+    pub orig_title: String,
+    pub orig_issue_type_idx: usize,
+    pub orig_priority_idx: usize,
+    pub orig_status_idx: usize,
+    pub orig_parent: String,
+    pub orig_labels: String,
+    pub orig_description: String,
+    pub orig_assignee: String,
+}
+
+impl EditForm {
+    pub fn insert_char_at_focused(&mut self, c: char) {
+        match self.focused_field {
+            EditField::Title => insert_char(&mut self.title, &mut self.title_cursor, c),
+            EditField::Parent => insert_char(&mut self.parent, &mut self.parent_cursor, c),
+            EditField::Labels => insert_char(&mut self.labels, &mut self.labels_cursor, c),
+            EditField::Description => insert_char(&mut self.description, &mut self.desc_cursor, c),
+            EditField::Assignee => insert_char(&mut self.assignee, &mut self.assignee_cursor, c),
+            EditField::IssueType | EditField::Priority | EditField::Status => {}
+        }
+    }
+
+    pub fn delete_char_before_focused(&mut self) {
+        match self.focused_field {
+            EditField::Title => delete_char_before(&mut self.title, &mut self.title_cursor),
+            EditField::Parent => delete_char_before(&mut self.parent, &mut self.parent_cursor),
+            EditField::Labels => delete_char_before(&mut self.labels, &mut self.labels_cursor),
+            EditField::Description => delete_char_before(&mut self.description, &mut self.desc_cursor),
+            EditField::Assignee => delete_char_before(&mut self.assignee, &mut self.assignee_cursor),
+            _ => {}
+        }
+    }
+
+    pub fn move_cursor_left_focused(&mut self) {
+        match self.focused_field {
+            EditField::Title => move_cursor_left(&mut self.title_cursor),
+            EditField::Parent => move_cursor_left(&mut self.parent_cursor),
+            EditField::Labels => move_cursor_left(&mut self.labels_cursor),
+            EditField::Description => move_cursor_left(&mut self.desc_cursor),
+            EditField::Assignee => move_cursor_left(&mut self.assignee_cursor),
+            _ => {}
+        }
+    }
+
+    pub fn move_cursor_right_focused(&mut self) {
+        match self.focused_field {
+            EditField::Title => move_cursor_right(&self.title, &mut self.title_cursor),
+            EditField::Parent => move_cursor_right(&self.parent, &mut self.parent_cursor),
+            EditField::Labels => move_cursor_right(&self.labels, &mut self.labels_cursor),
+            EditField::Description => move_cursor_right(&self.description, &mut self.desc_cursor),
+            EditField::Assignee => move_cursor_right(&self.assignee, &mut self.assignee_cursor),
+            _ => {}
+        }
+    }
+
+    pub fn move_cursor_home_focused(&mut self) {
+        match self.focused_field {
+            EditField::Title => self.title_cursor = 0,
+            EditField::Parent => self.parent_cursor = 0,
+            EditField::Labels => self.labels_cursor = 0,
+            EditField::Description => self.desc_cursor = 0,
+            EditField::Assignee => self.assignee_cursor = 0,
+            _ => {}
+        }
+    }
+
+    pub fn move_cursor_end_focused(&mut self) {
+        match self.focused_field {
+            EditField::Title => self.title_cursor = self.title.chars().count(),
+            EditField::Parent => self.parent_cursor = self.parent.chars().count(),
+            EditField::Labels => self.labels_cursor = self.labels.chars().count(),
+            EditField::Description => self.desc_cursor = self.description.chars().count(),
+            EditField::Assignee => self.assignee_cursor = self.assignee.chars().count(),
+            _ => {}
+        }
+    }
+
+    pub fn cycle_type_prev(&mut self) {
+        let n = ISSUE_TYPES.len();
+        self.issue_type_idx = (self.issue_type_idx + n - 1) % n;
+    }
+
+    pub fn cycle_type_next(&mut self) {
+        self.issue_type_idx = (self.issue_type_idx + 1) % ISSUE_TYPES.len();
+    }
+
+    pub fn cycle_priority_prev(&mut self) {
+        let n = PRIORITIES.len();
+        self.priority_idx = (self.priority_idx + n - 1) % n;
+    }
+
+    pub fn cycle_priority_next(&mut self) {
+        self.priority_idx = (self.priority_idx + 1) % PRIORITIES.len();
+    }
+
+    pub fn cycle_status_prev(&mut self) {
+        let n = STATUS_VALUES.len();
+        self.status_idx = (self.status_idx + n - 1) % n;
+    }
+
+    pub fn cycle_status_next(&mut self) {
+        self.status_idx = (self.status_idx + 1) % STATUS_VALUES.len();
+    }
+}
+
 fn insert_char(s: &mut String, cursor: &mut usize, c: char) {
     let byte_pos = s.char_indices().nth(*cursor).map(|(i, _)| i).unwrap_or(s.len());
     s.insert(byte_pos, c);
@@ -443,6 +611,8 @@ pub enum AppEvent {
     Error(String),
     TaskCreated(String),
     CreateFailed(String),
+    TaskUpdated(String),    // task id
+    UpdateFailed(String),   // error message
     ActionCompleted(String, bool), // (message, is_success)
     UserLoaded(String),
     TimelineLoaded(String, Vec<TimelineEntry>),
@@ -492,9 +662,10 @@ pub struct App {
     pub overdue_only: bool,
     pub current_user: Option<String>,
 
-    // App mode (browsing vs creating)
+    // App mode (browsing vs creating vs editing)
     pub mode: AppMode,
     pub create_form: Option<CreateForm>,
+    pub edit_form: Option<EditForm>,
     pub status_message: Option<String>,
 
     // Tree expansion state
@@ -547,6 +718,7 @@ impl App {
             current_user: None,
             mode: AppMode::Browsing,
             create_form: None,
+            edit_form: None,
             status_message: None,
             expanded: HashSet::new(),
             comments_cache: HashMap::new(),
@@ -1136,6 +1308,179 @@ impl App {
         self.create_form = None;
     }
 
+    pub fn open_edit_modal(&mut self) {
+        let detail = match &self.detail {
+            Some(d) => d.clone(),
+            None => return,
+        };
+
+        let issue_type_idx = detail.issue_type.as_deref()
+            .and_then(|t| ISSUE_TYPES.iter().position(|&s| s == t))
+            .unwrap_or(0);
+
+        let priority_idx = detail.priority
+            .map(|p| p.clamp(0, 4) as usize)
+            .unwrap_or(DEFAULT_PRIORITY_IDX);
+
+        let status_idx = STATUS_VALUES.iter()
+            .position(|&s| s == detail.status.as_str())
+            .unwrap_or(0);
+
+        let parent = detail.parent.clone().unwrap_or_default();
+        let labels = detail.labels.as_ref()
+            .map(|ls| ls.join(", "))
+            .unwrap_or_default();
+        let description = detail.description.clone().unwrap_or_default();
+        let assignee = detail.owner.clone().unwrap_or_default();
+
+        let form = EditForm {
+            task_id: detail.id.clone(),
+            title: detail.title.clone(),
+            title_cursor: detail.title.chars().count(),
+            issue_type_idx,
+            priority_idx,
+            status_idx,
+            parent: parent.clone(),
+            parent_cursor: parent.chars().count(),
+            labels: labels.clone(),
+            labels_cursor: labels.chars().count(),
+            description: description.clone(),
+            desc_cursor: description.chars().count(),
+            assignee: assignee.clone(),
+            assignee_cursor: assignee.chars().count(),
+            focused_field: EditField::Title,
+            error: None,
+            submitting: false,
+            orig_title: detail.title.clone(),
+            orig_issue_type_idx: issue_type_idx,
+            orig_priority_idx: priority_idx,
+            orig_status_idx: status_idx,
+            orig_parent: parent,
+            orig_labels: labels,
+            orig_description: description,
+            orig_assignee: assignee,
+        };
+
+        self.mode = AppMode::Editing;
+        self.edit_form = Some(form);
+    }
+
+    pub fn close_edit_modal(&mut self) {
+        self.mode = AppMode::Browsing;
+        self.edit_form = None;
+    }
+
+    pub fn submit_edit_form(&mut self) {
+        let form = match self.edit_form.as_ref() {
+            Some(f) => f.clone(),
+            None => return,
+        };
+
+        if form.title.trim().is_empty() {
+            if let Some(ref mut f) = self.edit_form {
+                f.error = Some("Title required".to_string());
+                f.focused_field = EditField::Title;
+            }
+            return;
+        }
+
+        // Build diff — only include changed fields
+        let title = if form.title.trim() != form.orig_title.trim() {
+            Some(form.title.trim().to_string())
+        } else {
+            None
+        };
+
+        let issue_type = if form.issue_type_idx != form.orig_issue_type_idx {
+            Some(ISSUE_TYPES[form.issue_type_idx].to_string())
+        } else {
+            None
+        };
+
+        let priority = if form.priority_idx != form.orig_priority_idx {
+            Some(form.priority_idx as u8)
+        } else {
+            None
+        };
+
+        let status = if form.status_idx != form.orig_status_idx {
+            Some(STATUS_VALUES[form.status_idx].to_string())
+        } else {
+            None
+        };
+
+        let parent = if form.parent.trim() != form.orig_parent.trim() {
+            Some(form.parent.trim().to_string())
+        } else {
+            None
+        };
+
+        // Labels: compare as sorted sets
+        let labels = {
+            let mut new_set: Vec<&str> = form.labels.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            let mut orig_set: Vec<&str> = form.orig_labels.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+            new_set.sort_unstable();
+            orig_set.sort_unstable();
+            if new_set != orig_set {
+                let joined: Vec<String> = new_set.iter().map(|s| s.to_string()).collect();
+                Some(joined)
+            } else {
+                None
+            }
+        };
+
+        let description = if form.description != form.orig_description {
+            Some(form.description.clone())
+        } else {
+            None
+        };
+
+        let assignee = if form.assignee.trim() != form.orig_assignee.trim() {
+            Some(form.assignee.trim().to_string())
+        } else {
+            None
+        };
+
+        // Nothing changed — close silently with message
+        if title.is_none() && issue_type.is_none() && priority.is_none() && status.is_none()
+            && parent.is_none() && labels.is_none() && description.is_none() && assignee.is_none()
+        {
+            self.close_edit_modal();
+            self.status_message = Some("No changes".to_string());
+            return;
+        }
+
+        if let Some(ref mut f) = self.edit_form {
+            f.submitting = true;
+            f.error = None;
+        }
+
+        let task_id = form.task_id.clone();
+        let tx = self.tx.clone();
+        let params = crate::models::UpdateParams {
+            title,
+            priority,
+            status,
+            issue_type,
+            parent,
+            labels,
+            description,
+            assignee,
+            notes: None,
+        };
+
+        tokio::spawn(async move {
+            match crate::beads::update_task(&task_id, &params).await {
+                Ok(()) => {
+                    let _ = tx.send(AppEvent::TaskUpdated(task_id)).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::UpdateFailed(e.to_string())).await;
+                }
+            }
+        });
+    }
+
     pub fn submit_create_form(&mut self) {
         let form = match self.create_form.as_ref() {
             Some(f) => f.clone(),
@@ -1253,6 +1598,20 @@ impl App {
             }
             AppEvent::CreateFailed(msg) => {
                 if let Some(ref mut f) = self.create_form {
+                    f.submitting = false;
+                    f.error = Some(msg);
+                }
+            }
+            AppEvent::TaskUpdated(id) => {
+                self.mode = AppMode::Browsing;
+                self.edit_form = None;
+                self.status_message = Some(format!("✓ Updated {}", id));
+                self.detail_cache.remove(&id);
+                self.detail = None;
+                self.trigger_refresh();
+            }
+            AppEvent::UpdateFailed(msg) => {
+                if let Some(ref mut f) = self.edit_form {
                     f.submitting = false;
                     f.error = Some(msg);
                 }

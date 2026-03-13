@@ -579,6 +579,10 @@ pub async fn get_detail(id: &str) -> Result<TaskDetail> {
     BeadsClient::current_dir()?.get_detail(id).await
 }
 
+pub async fn update_task(id: &str, params: &crate::models::UpdateParams) -> Result<()> {
+    BeadsClient::current_dir()?.update_task(id, params).await
+}
+
 /// Backward-compat shim with positional params (used by TUI create modal).
 pub async fn create_task(
     title: &str,

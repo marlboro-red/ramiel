@@ -1,6 +1,7 @@
 pub mod comments;
 pub mod create_modal;
 pub mod detail;
+pub mod edit_modal;
 pub mod graph;
 pub mod header;
 pub mod status_bar;
@@ -48,5 +49,10 @@ pub fn render(frame: &mut Frame, app: &App) {
     // Render create modal on top of everything when in Creating mode
     if app.mode == AppMode::Creating {
         create_modal::render(frame, app);
+    }
+
+    // Render edit modal on top of everything when in Editing mode
+    if app.mode == AppMode::Editing {
+        edit_modal::render(frame, app);
     }
 }

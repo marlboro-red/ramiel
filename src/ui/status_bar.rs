@@ -15,6 +15,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             " [ CREATE MODE ] Tab:next  Shift+Tab:prev  Ctrl+S:submit  Esc:cancel",
             dim_style(),
         ))
+    } else if app.mode == AppMode::Editing {
+        Line::from(Span::styled(
+            " [ EDIT MODE ] Tab:next  Shift+Tab:prev  ←/→:cycle  Ctrl+S:submit  Esc:cancel",
+            dim_style(),
+        ))
     } else if app.search_mode {
         Line::from(vec![
             Span::styled(" SEARCH: ", title_style()),
@@ -48,7 +53,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         let hint = match app.view_mode {
             ViewMode::Comments => " j/k↕  Tab⇄  a:ADD  C:timeline  R:REFRESH  /:SEARCH  g/G:TOP/BOT  n:NEW  q:ABORT",
             ViewMode::Timeline => " j/k↕  Tab⇄  C:detail  R:REFRESH  /:SEARCH  g/G:TOP/BOT  n:NEW  q:ABORT",
-            _ => " j/k↕  SPC:expand  Tab⇄  f:FILTER  v:GRAPH  C:comments  R:REFRESH  /:SEARCH  g/G:TOP/BOT  n:NEW  q:ABORT",
+            _ => " j/k↕  SPC:expand  Tab⇄  f:FILTER  v:GRAPH  C:comments  e:EDIT  R:REFRESH  /:SEARCH  g/G:TOP/BOT  n:NEW  q:ABORT",
         };
         Line::from(Span::styled(hint, dim_style()))
     };
