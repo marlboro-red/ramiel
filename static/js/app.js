@@ -1,0 +1,73 @@
+/**
+ * Main app: hash-based router + initialization.
+ * Routes:
+ *   /#/tasks              → TaskListView
+ *   /#/tasks?status=...   → TaskListView with status filter
+ *   /#/tasks?q=...        → TaskListView with search results
+ *   /#/tasks/:id          → TaskDetailView
+ *   /#/query              → QueryView
+ */
+const Router = (() => {
+  function getPath() {
+    const hash = window.location.hash || '#/tasks';
+    // strip leading #
+    const withoutHash = hash.startsWith('#') ? hash.slice(1) : hash;
+    // separate path and query string
+    const qIdx = withoutHash.indexOf('?');
+    const path = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+    const search = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : '';
+    return { path, params: new URLSearchParams(search) };
+  }
+
+  function navigate(to) {
+    window.location.hash = '#' + to;
+  }
+
+  function route() {
+    const { path, params } = getPath();
+    const container = document.getElementById('app-view');
+    if (!container) return;
+
+    // Update active nav links
+    document.querySelectorAll('#navbar nav a[data-route]').forEach((a) => {
+      const r = a.dataset.route;
+      a.classList.toggle('active', path.startsWith(r));
+    });
+
+    // /tasks/:id
+    const taskDetailMatch = path.match(/^\/tasks\/(.+)$/);
+    if (taskDetailMatch) {
+      const id = decodeURIComponent(taskDetailMatch[1]);
+      TaskDetailView.render(container, id);
+      return;
+    }
+
+    // /tasks
+    if (path === '/tasks' || path === '/tasks/') {
+      TaskListView.render(container, params);
+      return;
+    }
+
+    // /query
+    if (path === '/query') {
+      QueryView.render(container);
+      return;
+    }
+
+    // default → tasks
+    TaskListView.render(container, params);
+  }
+
+  function init() {
+    window.addEventListener('hashchange', route);
+    GlobalSearch.init();
+    route();
+  }
+
+  return { navigate, init, route };
+})();
+
+// Boot
+document.addEventListener('DOMContentLoaded', () => {
+  Router.init();
+});
