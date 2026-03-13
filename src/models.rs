@@ -1,8 +1,8 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Minimal task record from `bd ready --json` / `bd list --json`
 #[allow(dead_code)]
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Task {
     pub id: String,
     pub title: String,
@@ -19,7 +19,7 @@ pub struct Task {
 
 /// Enriched task record from `bd show <id> --json` (returned as a 1-element array)
 #[allow(dead_code)]
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct TaskDetail {
     pub id: String,
     pub title: String,
@@ -40,7 +40,7 @@ pub struct TaskDetail {
 
 /// Enriched dependency entry from `bd show`
 #[allow(dead_code)]
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct DepTask {
     pub id: String,
     pub title: Option<String>,
@@ -51,7 +51,7 @@ pub struct DepTask {
 
 /// Comment from `bd comments <id> --json`
 #[allow(dead_code)]
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Comment {
     pub author: Option<String>,
     pub body: String,
@@ -93,4 +93,96 @@ pub struct TimelineEntry {
     pub summary: String,
     pub detail: Option<String>,
     pub body: Option<String>, // comment body only
+}
+
+/// Stats from `bd status --json`
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct DbStats {
+    pub total: u64,
+    pub open: u64,
+    pub in_progress: u64,
+    pub blocked: u64,
+    pub closed: u64,
+}
+
+/// Epic progress from `bd epic status --json`
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct EpicStatus {
+    pub id: String,
+    pub title: String,
+    pub total_children: u64,
+    pub closed_children: u64,
+    pub progress_pct: f64,
+}
+
+/// Result of `bd close --suggest-next --json`
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct CloseResult {
+    pub closed_id: String,
+    pub suggested_next: Vec<Task>,
+}
+
+/// Parameters for creating a new task
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct CreateParams {
+    pub title: String,
+    pub issue_type: Option<String>,
+    pub priority: Option<u8>,
+    pub parent: Option<String>,
+    pub labels: Option<Vec<String>>,
+    pub description: Option<String>,
+    pub assignee: Option<String>,
+}
+
+/// Parameters for updating an existing task
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct UpdateParams {
+    pub title: Option<String>,
+    pub priority: Option<u8>,
+    pub status: Option<String>,
+    pub issue_type: Option<String>,
+    pub parent: Option<String>,
+    pub labels: Option<Vec<String>>,
+    pub description: Option<String>,
+    pub assignee: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// Filters for `bd list`
+#[allow(dead_code)]
+#[derive(Debug, Default, Clone)]
+pub struct ListFilters {
+    pub status: Option<String>,
+    pub priority: Option<String>,
+    pub assignee: Option<String>,
+    pub label: Option<String>,
+    pub issue_type: Option<String>,
+    pub limit: Option<u32>,
+    pub sort: Option<String>,
+    pub reverse: bool,
+    pub parent: Option<String>,
+}
+
+/// Direction for dependency traversal
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Down,
+    Up,
+    Both,
+}
+
+impl Direction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Direction::Down => "down",
+            Direction::Up => "up",
+            Direction::Both => "both",
+        }
+    }
 }
