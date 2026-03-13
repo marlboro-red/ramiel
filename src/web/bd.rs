@@ -444,13 +444,14 @@ pub async fn reopen_task(dir: &str, id: &str) -> Result<()> {
 
 #[derive(serde::Serialize)]
 pub struct DbStats {
-    pub total:       u64,
-    pub open:        u64,
-    pub in_progress: u64,
-    pub blocked:     u64,
-    pub closed:      u64,
-    pub deferred:    u64,
-    pub ready:       u64,
+    pub total:               u64,
+    pub open:                u64,
+    pub in_progress:         u64,
+    pub blocked:             u64,
+    pub closed:              u64,
+    pub deferred:            u64,
+    pub ready:               u64,
+    pub avg_lead_time_hours: f64,
 }
 
 /// Get aggregate task counts via bd status --json.
@@ -460,13 +461,14 @@ pub async fn get_stats(dir: &str) -> Result<DbStats> {
     let v: serde_json::Value = serde_json::from_str(&raw).context("failed to parse bd status output")?;
     let s = &v["summary"];
     Ok(DbStats {
-        total:       s["total_issues"].as_u64().unwrap_or(0),
-        open:        s["open_issues"].as_u64().unwrap_or(0),
-        in_progress: s["in_progress_issues"].as_u64().unwrap_or(0),
-        blocked:     s["blocked_issues"].as_u64().unwrap_or(0),
-        closed:      s["closed_issues"].as_u64().unwrap_or(0),
-        deferred:    s["deferred_issues"].as_u64().unwrap_or(0),
-        ready:       s["ready_issues"].as_u64().unwrap_or(0),
+        total:               s["total_issues"].as_u64().unwrap_or(0),
+        open:                s["open_issues"].as_u64().unwrap_or(0),
+        in_progress:         s["in_progress_issues"].as_u64().unwrap_or(0),
+        blocked:             s["blocked_issues"].as_u64().unwrap_or(0),
+        closed:              s["closed_issues"].as_u64().unwrap_or(0),
+        deferred:            s["deferred_issues"].as_u64().unwrap_or(0),
+        ready:               s["ready_issues"].as_u64().unwrap_or(0),
+        avg_lead_time_hours: s["average_lead_time_hours"].as_f64().unwrap_or(0.0),
     })
 }
 
