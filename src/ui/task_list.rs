@@ -9,7 +9,7 @@ use ratatui::{
 use crate::app::{App, Focus};
 use super::theme::*;
 
-/// Strip the common project prefix from an ID (e.g. "bdview-ckk" → "ckk").
+/// Strip the common project prefix from an ID (e.g. "ramiel-ckk" → "ckk").
 /// Finds the last '-' and returns everything after it; falls back to full id.
 fn short_id(id: &str) -> &str {
     id.rfind('-').map(|i| &id[i + 1..]).unwrap_or(id)

@@ -1,14 +1,14 @@
 [package]
-name = "bdview"
+name = "ramiel"
 version = "0.1.0"
 edition = "2021"
 
 [[bin]]
-name = "bdview"
+name = "ramiel"
 path = "src/main.rs"
 
 [[bin]]
-name = "bdview-web"
+name = "ramiel-web"
 path = "src/web/main.rs"
 
 [dependencies]

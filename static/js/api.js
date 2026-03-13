@@ -1,5 +1,5 @@
 /**
- * API client for bdview-web backend.
+ * API client for ramiel-web backend.
  */
 const API = (() => {
   const BASE = '/api';

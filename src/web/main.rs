@@ -4,7 +4,7 @@ mod bd;
 mod server;
 
 #[derive(Parser, Debug)]
-#[command(name = "bdview-web", about = "BDView web companion server")]
+#[command(name = "ramiel-web", about = "Ramiel web companion server")]
 struct Args {
     /// Port to listen on
     #[arg(short, long, default_value_t = 7654)]
@@ -20,7 +20,7 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
     println!(
-        "Starting bdview-web on http://0.0.0.0:{} (dir: {})",
+        "Starting ramiel-web on http://0.0.0.0:{} (dir: {})",
         args.port, args.dir
     );
 
