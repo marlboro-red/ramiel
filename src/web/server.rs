@@ -70,7 +70,9 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         .route("/deps/cycles", get(get_dep_cycles))
         .route("/search", get(search))
         .route("/query", get(query))
-        .route("/labels", get(get_labels));
+        .route("/labels", get(get_labels))
+        .route("/graph", get(get_graph_all))
+        .route("/graph/:id", get(get_graph_centered));
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -316,6 +318,14 @@ pub struct DepTreeQuery {
 }
 
 #[derive(Deserialize)]
+pub struct GraphQuery {
+    pub format: Option<String>,    // "json" | "html" | "dot"  (default: "json")
+    pub depth: Option<u32>,        // hops from center (default: 2)
+    pub direction: Option<String>, // "up" | "down" | "both"  (default: "both")
+    pub status: Option<String>,    // filter by status
+}
+
+#[derive(Deserialize)]
 pub struct AddDepBody {
     pub target_id: String,
     pub dep_type: String,
@@ -384,5 +394,76 @@ async fn get_dep_cycles(State(state): State<AppState>) -> impl IntoResponse {
     match bd::dep_cycles(state.dir.as_str()).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/graph?format=json|html|dot&status=...
+async fn get_graph_all(
+    State(state): State<AppState>,
+    Query(params): Query<GraphQuery>,
+) -> impl IntoResponse {
+    let format = params.format.as_deref().unwrap_or("json");
+    let dir = state.dir.as_str();
+
+    match format {
+        "html" => match bd::graph_html(dir, None).await {
+            Ok(html) => (
+                StatusCode::OK,
+                [("content-type", "text/html; charset=utf-8")],
+                html,
+            )
+                .into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        },
+        "dot" => match bd::graph_dot(dir, None).await {
+            Ok(dot) => (
+                StatusCode::OK,
+                [("content-type", "text/plain; charset=utf-8")],
+                dot,
+            )
+                .into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        },
+        _ => match bd::build_full_graph(dir).await {
+            Ok(graph) => (StatusCode::OK, Json(graph)).into_response(),
+            Err(e) => internal_error(e).into_response(),
+        },
+    }
+}
+
+/// GET /api/graph/:id?format=json|html|dot&depth=2&direction=both
+async fn get_graph_centered(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<GraphQuery>,
+) -> impl IntoResponse {
+    let format = params.format.as_deref().unwrap_or("json");
+    let depth = params.depth.unwrap_or(2);
+    let direction = params.direction.as_deref().unwrap_or("both");
+    let dir = state.dir.as_str();
+
+    match format {
+        "html" => match bd::graph_html(dir, Some(&id)).await {
+            Ok(html) => (
+                StatusCode::OK,
+                [("content-type", "text/html; charset=utf-8")],
+                html,
+            )
+                .into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        },
+        "dot" => match bd::graph_dot(dir, Some(&id)).await {
+            Ok(dot) => (
+                StatusCode::OK,
+                [("content-type", "text/plain; charset=utf-8")],
+                dot,
+            )
+                .into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        },
+        _ => match bd::build_centered_graph(dir, &id, depth, direction).await {
+            Ok(graph) => (StatusCode::OK, Json(graph)).into_response(),
+            Err(e) => internal_error(e).into_response(),
+        },
     }
 }

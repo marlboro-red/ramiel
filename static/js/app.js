@@ -5,6 +5,8 @@
  *   /#/tasks?status=...   → TaskListView with status filter
  *   /#/tasks?q=...        → TaskListView with search results
  *   /#/tasks/:id          → TaskDetailView
+ *   /#/graph              → GraphView (full project graph)
+ *   /#/graph/:id          → GraphView (centered on task)
  *   /#/query              → QueryView
  */
 
@@ -56,6 +58,20 @@ const Router = (() => {
     // /tasks
     if (path === '/tasks' || path === '/tasks/') {
       TaskListView.render(container, params);
+      return;
+    }
+
+    // /graph/:id
+    const graphDetailMatch = path.match(/^\/graph\/(.+)$/);
+    if (graphDetailMatch) {
+      const id = decodeURIComponent(graphDetailMatch[1]);
+      GraphView.render(container, id);
+      return;
+    }
+
+    // /graph
+    if (path === '/graph' || path === '/graph/') {
+      GraphView.render(container, null);
       return;
     }
 

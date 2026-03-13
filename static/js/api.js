@@ -121,5 +121,16 @@ const API = (() => {
     getDepCycles() {
       return request('/deps/cycles');
     },
+
+    /** GET /api/graph?format=json  — full project graph */
+    getFullGraph() {
+      return request('/graph?format=json');
+    },
+
+    /** GET /api/graph/:id?format=json&depth=2&direction=both */
+    getGraph(id, depth = 2, direction = 'both') {
+      const params = new URLSearchParams({ format: 'json', depth, direction });
+      return request(`/graph/${encodeURIComponent(id)}?${params}`);
+    },
   };
 })();
