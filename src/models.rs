@@ -177,6 +177,7 @@ pub enum Direction {
     Both,
 }
 
+#[allow(dead_code)]
 impl Direction {
     pub fn as_str(self) -> &'static str {
         match self {

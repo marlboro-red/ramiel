@@ -16,6 +16,7 @@ pub struct BeadsClient {
     cwd: PathBuf,
 }
 
+#[allow(dead_code)]
 impl BeadsClient {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         Self { cwd: cwd.into() }

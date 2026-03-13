@@ -60,26 +60,26 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         .route("/tasks", get(get_tasks))
         .route("/tasks/ready", get(get_tasks_ready))
         .route("/tasks/blocked", get(get_tasks_blocked))
-        .route("/tasks/:id", get(get_task))
-        .route("/tasks/:id/labels", post(post_label))
-        .route("/tasks/:id/labels/:label", delete(delete_label))
-        .route("/tasks/:id/comments", get(get_comments).post(post_comment))
-        .route("/tasks/:id/deps", get(list_deps).post(add_dep))
-        .route("/tasks/:id/deps/tree", get(get_dep_tree))
-        .route("/tasks/:id/deps/:dep_id", delete(remove_dep))
+        .route("/tasks/{id}", get(get_task))
+        .route("/tasks/{id}/labels", post(post_label))
+        .route("/tasks/{id}/labels/{label}", delete(delete_label))
+        .route("/tasks/{id}/comments", get(get_comments).post(post_comment))
+        .route("/tasks/{id}/deps", get(list_deps).post(add_dep))
+        .route("/tasks/{id}/deps/tree", get(get_dep_tree))
+        .route("/tasks/{id}/deps/{dep_id}", delete(remove_dep))
         .route("/deps/cycles", get(get_dep_cycles))
         .route("/search", get(search))
         .route("/query", get(query))
         .route("/labels", get(get_labels))
         // Graph
         .route("/graph", get(get_graph_all))
-        .route("/graph/:id", get(get_graph_centered))
+        .route("/graph/{id}", get(get_graph_centered))
         // CRUD
         .route("/tasks", post(create_task))
-        .route("/tasks/:id", patch(update_task))
-        .route("/tasks/:id/claim", post(claim_task))
-        .route("/tasks/:id/close", post(close_task))
-        .route("/tasks/:id/reopen", post(reopen_task))
+        .route("/tasks/{id}", patch(update_task))
+        .route("/tasks/{id}/claim", post(claim_task))
+        .route("/tasks/{id}/close", post(close_task))
+        .route("/tasks/{id}/reopen", post(reopen_task))
         // Stats & epics
         .route("/stats", get(get_stats))
         .route("/stats/counts", get(get_counts))
@@ -88,7 +88,7 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
     let app = Router::new()
         .route("/ws", get(ws_handler))
         .nest("/api", api)
-        .nest_service("/", ServeDir::new("static").append_index_html_on_directories(true))
+        .fallback_service(ServeDir::new("static").append_index_html_on_directories(true))
         .layer(cors)
         .with_state(state);
 
@@ -333,7 +333,6 @@ pub struct GraphQuery {
     pub format: Option<String>,    // "json" | "html" | "dot"  (default: "json")
     pub depth: Option<u32>,        // hops from center (default: 2)
     pub direction: Option<String>, // "up" | "down" | "both"  (default: "both")
-    pub status: Option<String>,    // filter by status
 }
 
 #[derive(Deserialize)]

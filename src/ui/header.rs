@@ -7,7 +7,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::{App, SortField};
+use crate::app::App;
 use super::theme::*;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {

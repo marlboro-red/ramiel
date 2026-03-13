@@ -20,7 +20,7 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
     println!(
-        "Starting ramiel-web on http://0.0.0.0:{} (dir: {})",
+        "Starting ramiel-web on http://localhost:{} (dir: {})",
         args.port, args.dir
     );
 

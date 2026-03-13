@@ -146,13 +146,6 @@ impl PriorityFilter {
     }
 }
 
-pub fn next_priority_filter(current: Option<PriorityFilter>) -> Option<PriorityFilter> {
-    match current {
-        None => Some(PriorityFilter::Exact(0)),
-        Some(pf) => pf.next(),
-    }
-}
-
 pub const TYPE_CYCLE: &[Option<&str>] = &[
     None,
     Some("bug"),
@@ -660,6 +653,7 @@ fn build_timeline(history: Vec<HistoryEntry>, comments: Vec<Comment>) -> Vec<Tim
 
 // ── Events & Actions ──────────────────────────────────────────────────────────
 
+#[allow(dead_code)]
 pub enum AppEvent {
     FilterLoaded(ViewFilter, Vec<Task>),
     DetailLoaded(Box<TaskDetail>),

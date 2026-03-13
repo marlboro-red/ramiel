@@ -219,10 +219,3 @@ fn confirm_bar_content(action: &PendingAction) -> Line<'static> {
     }
 }
 
-fn truncate_title(title: &str, max_len: usize) -> String {
-    if title.len() <= max_len {
-        title.to_string()
-    } else {
-        format!("{}…", &title[..max_len.saturating_sub(1)])
-    }
-}

@@ -413,6 +413,7 @@ pub async fn build_centered_graph(
 
 /// Build structured graph JSON from task list + DOT edge parsing.
 /// For full graph: id=None; for scoped graph: id=Some("issue-id")
+#[allow(dead_code)]
 pub async fn graph_json(dir: &str, id: Option<&str>) -> Result<GraphData> {
     // Get nodes from task list
     let raw_list = run_bd(dir, &["list", "--limit", "0", "--json"]).await?;
