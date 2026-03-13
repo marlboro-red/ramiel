@@ -1,0 +1,282 @@
+mod app;
+mod beads;
+mod models;
+mod ui;
+
+use std::io;
+use std::time::Duration;
+
+use anyhow::Result;
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{backend::CrosstermBackend, Terminal};
+use tokio::sync::mpsc;
+use tokio::time;
+
+use app::{App, AppEvent, AppMode, CreateField, Focus};
+
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn setup() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        execute!(stdout, EnterAlternateScreen)?;
+        let backend = CrosstermBackend::new(io::stdout());
+        let terminal = Terminal::new(backend)?;
+        Ok(terminal)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let (tx, rx) = mpsc::channel::<AppEvent>(64);
+
+    let mut app = App::new(tx.clone(), rx);
+
+    // Initial data fetch
+    app.trigger_refresh();
+
+    let _guard = TerminalGuard;
+    let mut terminal = TerminalGuard::setup()?;
+
+    let tick_rate = Duration::from_millis(100);
+
+    loop {
+        terminal.draw(|frame| ui::render(frame, &app))?;
+
+        // Process any pending async events (non-blocking drain)
+        while let Ok(event) = app.rx.try_recv() {
+            app.handle_event(event);
+        }
+
+        // Handle crossterm input with a short poll timeout
+        if event::poll(tick_rate)? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind != KeyEventKind::Press {
+                    continue;
+                }
+
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+                if app.mode == AppMode::Creating {
+                    match key.code {
+                        KeyCode::Esc => {
+                            app.close_create_modal();
+                        }
+                        KeyCode::Tab => {
+                            if let Some(ref mut form) = app.create_form {
+                                let next = form.focused_field.next();
+                                form.focused_field = next;
+                            }
+                        }
+                        KeyCode::BackTab => {
+                            if let Some(ref mut form) = app.create_form {
+                                let prev = form.focused_field.prev();
+                                form.focused_field = prev;
+                            }
+                        }
+                        KeyCode::Enter if ctrl => {
+                            app.submit_create_form();
+                        }
+                        KeyCode::Char('s') if ctrl => {
+                            app.submit_create_form();
+                        }
+                        KeyCode::Enter => {
+                            let is_desc = app
+                                .create_form
+                                .as_ref()
+                                .map_or(false, |f| f.focused_field == CreateField::Description);
+                            if is_desc {
+                                if let Some(ref mut form) = app.create_form {
+                                    form.insert_char_at_focused('\n');
+                                }
+                            } else {
+                                app.submit_create_form();
+                            }
+                        }
+                        KeyCode::Left => {
+                            if let Some(ref mut form) = app.create_form {
+                                match form.focused_field {
+                                    CreateField::IssueType => form.cycle_type_prev(),
+                                    CreateField::Priority => form.cycle_priority_prev(),
+                                    _ => form.move_cursor_left_focused(),
+                                }
+                            }
+                        }
+                        KeyCode::Right => {
+                            if let Some(ref mut form) = app.create_form {
+                                match form.focused_field {
+                                    CreateField::IssueType => form.cycle_type_next(),
+                                    CreateField::Priority => form.cycle_priority_next(),
+                                    _ => form.move_cursor_right_focused(),
+                                }
+                            }
+                        }
+                        KeyCode::Char('h') if !ctrl => {
+                            if let Some(ref mut form) = app.create_form {
+                                match form.focused_field {
+                                    CreateField::IssueType => form.cycle_type_prev(),
+                                    CreateField::Priority => form.cycle_priority_prev(),
+                                    _ => form.insert_char_at_focused('h'),
+                                }
+                            }
+                        }
+                        KeyCode::Char('l') if !ctrl => {
+                            if let Some(ref mut form) = app.create_form {
+                                match form.focused_field {
+                                    CreateField::IssueType => form.cycle_type_next(),
+                                    CreateField::Priority => form.cycle_priority_next(),
+                                    _ => form.insert_char_at_focused('l'),
+                                }
+                            }
+                        }
+                        KeyCode::Home => {
+                            if let Some(ref mut form) = app.create_form {
+                                form.move_cursor_home_focused();
+                            }
+                        }
+                        KeyCode::End => {
+                            if let Some(ref mut form) = app.create_form {
+                                form.move_cursor_end_focused();
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            if let Some(ref mut form) = app.create_form {
+                                form.delete_char_before_focused();
+                            }
+                        }
+                        KeyCode::Char(c) if !ctrl => {
+                            if let Some(ref mut form) = app.create_form {
+                                form.insert_char_at_focused(c);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if app.search_mode {
+                    match key.code {
+                        KeyCode::Esc => {
+                            app.search_mode = false;
+                            app.search.clear();
+                            app.selected_idx = 0;
+                            app.detail = None;
+                        }
+                        KeyCode::Enter => {
+                            app.search_mode = false;
+                        }
+                        KeyCode::Backspace => {
+                            app.search.pop();
+                            app.selected_idx = 0;
+                            app.detail = None;
+                        }
+                        KeyCode::Char(c) => {
+                            app.search.push(c);
+                            app.selected_idx = 0;
+                            app.detail = None;
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match key.code {
+                        KeyCode::Char('q') | KeyCode::Char('Q') => {
+                            break;
+                        }
+                        KeyCode::Char('j') | KeyCode::Down => {
+                            if app.focus == Focus::Right {
+                                app.scroll_detail_down();
+                            } else {
+                                let prev = app.selected_idx;
+                                app.move_down();
+                                if app.selected_idx != prev {
+                                    if let Some(task) = app.selected_task() {
+                                        let id = task.id.clone();
+                                        app.fetch_detail(id);
+                                    }
+                                }
+                            }
+                        }
+                        KeyCode::Char('k') | KeyCode::Up => {
+                            if app.focus == Focus::Right {
+                                app.scroll_detail_up();
+                            } else {
+                                let prev = app.selected_idx;
+                                app.move_up();
+                                if app.selected_idx != prev {
+                                    if let Some(task) = app.selected_task() {
+                                        let id = task.id.clone();
+                                        app.fetch_detail(id);
+                                    }
+                                }
+                            }
+                        }
+                        KeyCode::Char('g') => {
+                            app.jump_top();
+                            if let Some(task) = app.selected_task() {
+                                let id = task.id.clone();
+                                app.fetch_detail(id);
+                            }
+                        }
+                        KeyCode::Char('G') => {
+                            app.jump_bottom();
+                            if let Some(task) = app.selected_task() {
+                                let id = task.id.clone();
+                                app.fetch_detail(id);
+                            }
+                        }
+                        KeyCode::Tab => {
+                            app.focus = match app.focus {
+                                Focus::List => Focus::Right,
+                                Focus::Right => Focus::List,
+                            };
+                        }
+                        KeyCode::Char('v') => {
+                            app.toggle_view();
+                        }
+                        KeyCode::Char('R') => {
+                            app.status_message = None;
+                            app.trigger_refresh();
+                        }
+                        KeyCode::Char(' ') => {
+                            if app.focus == Focus::List {
+                                app.toggle_expand();
+                            }
+                        }
+                        KeyCode::Char('f') => {
+                            app.cycle_filter();
+                        }
+                        KeyCode::Char('/') => {
+                            app.search_mode = true;
+                            app.search.clear();
+                        }
+                        KeyCode::Esc => {
+                            app.search.clear();
+                            app.selected_idx = 0;
+                            app.detail = None;
+                        }
+                        KeyCode::Char('n') => {
+                            app.open_create_modal();
+                        }
+                        KeyCode::Char('N') => {
+                            app.open_create_modal_with_parent();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    Ok(())
+}

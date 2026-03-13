@@ -1,0 +1,119 @@
+use anyhow::{Context, Result};
+use tokio::process::Command;
+
+use crate::models::{Task, TaskDetail};
+
+async fn run_bd(args: &[&str]) -> Result<String> {
+    let output = Command::new("bd")
+        .args(args)
+        .output()
+        .await
+        .context("failed to run bd")?;
+
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        anyhow::bail!("bd exited with error: {}", stderr.trim())
+    }
+}
+
+fn parse_tasks(raw: &str) -> Result<Vec<Task>> {
+    serde_json::from_str(raw).context("failed to parse bd output as JSON")
+}
+
+pub async fn list_ready() -> Result<Vec<Task>> {
+    parse_tasks(&run_bd(&["ready", "--json"]).await.context("bd ready failed")?)
+}
+
+pub async fn list_in_progress() -> Result<Vec<Task>> {
+    parse_tasks(
+        &run_bd(&["list", "--status", "in_progress", "--limit", "0", "--json"])
+            .await
+            .context("bd list --status in_progress failed")?,
+    )
+}
+
+pub async fn list_blocked() -> Result<Vec<Task>> {
+    parse_tasks(
+        &run_bd(&["blocked", "--json"])
+            .await
+            .context("bd blocked failed")?,
+    )
+}
+
+pub async fn list_all() -> Result<Vec<Task>> {
+    parse_tasks(
+        &run_bd(&["list", "--limit", "0", "--json"])
+            .await
+            .context("bd list failed")?,
+    )
+}
+
+pub async fn get_detail(id: &str) -> Result<TaskDetail> {
+    let raw = run_bd(&["show", id, "--json"])
+        .await
+        .with_context(|| format!("bd show {} failed", id))?;
+
+    // bd show returns a JSON array; take the first element
+    let items: Vec<TaskDetail> =
+        serde_json::from_str(&raw).context("failed to parse bd show output as JSON")?;
+
+    items
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("bd show returned empty array for {}", id))
+}
+
+pub async fn create_task(
+    title: &str,
+    issue_type: &str,
+    priority: u8,
+    parent: Option<&str>,
+    labels: Option<&str>,
+    description: Option<&str>,
+) -> Result<String> {
+    let priority_str = priority.to_string();
+    let mut args: Vec<&str> = vec![
+        "create",
+        title,
+        "--type",
+        issue_type,
+        "--priority",
+        &priority_str,
+        "--json",
+    ];
+    if let Some(p) = parent {
+        args.push("--parent");
+        args.push(p);
+    }
+    if let Some(l) = labels {
+        args.push("--labels");
+        args.push(l);
+    }
+    if let Some(d) = description {
+        args.push("--description");
+        args.push(d);
+    }
+
+    let raw = run_bd(&args).await.context("bd create failed")?;
+
+    // bd create --json returns either a JSON object or array — extract id from either
+    let value: serde_json::Value =
+        serde_json::from_str(&raw).context("failed to parse bd create output")?;
+
+    let id = match &value {
+        serde_json::Value::Array(arr) => arr
+            .first()
+            .and_then(|v| v.get("id"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        serde_json::Value::Object(_) => value
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        _ => None,
+    };
+
+    id.ok_or_else(|| anyhow::anyhow!("bd create did not return an id"))
+}

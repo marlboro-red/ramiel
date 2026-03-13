@@ -1,0 +1,48 @@
+pub mod create_modal;
+pub mod detail;
+pub mod graph;
+pub mod header;
+pub mod status_bar;
+pub mod task_list;
+pub mod theme;
+
+use ratatui::{
+    layout::{Constraint, Direction, Layout},
+    Frame,
+};
+
+use crate::app::{App, AppMode, ViewMode};
+
+pub fn render(frame: &mut Frame, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3), // header
+            Constraint::Min(0),    // main panels
+            Constraint::Length(3), // status bar
+        ])
+        .split(frame.area());
+
+    let panels = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(35), // task list
+            Constraint::Percentage(65), // detail / graph
+        ])
+        .split(chunks[1]);
+
+    header::render(frame, chunks[0], app);
+    task_list::render(frame, panels[0], app);
+
+    match app.view_mode {
+        ViewMode::Detail => detail::render(frame, panels[1], app),
+        ViewMode::Graph => graph::render(frame, panels[1], app),
+    }
+
+    status_bar::render(frame, chunks[2], app);
+
+    // Render create modal on top of everything when in Creating mode
+    if app.mode == AppMode::Creating {
+        create_modal::render(frame, app);
+    }
+}
