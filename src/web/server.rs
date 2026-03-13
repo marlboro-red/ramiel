@@ -1,12 +1,20 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        Path, Query, State,
+    },
     http::StatusCode,
     response::IntoResponse,
     routing::{delete, get, post},
     Json, Router,
 };
+use futures_util::stream::StreamExt;
+use futures_util::sink::SinkExt;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::broadcast;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 
@@ -15,6 +23,7 @@ use crate::bd;
 #[derive(Clone)]
 pub struct AppState {
     pub dir: Arc<String>,
+    pub tx: broadcast::Sender<String>,
 }
 
 fn internal_error(e: anyhow::Error) -> (StatusCode, Json<ErrorResponse>) {
@@ -32,8 +41,14 @@ pub struct ErrorResponse {
 }
 
 pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
+    let (tx, _) = broadcast::channel(64);
+    let tx_clone = tx.clone();
+    let dir_clone = dir.clone();
+    tokio::spawn(run_poller(Arc::new(dir_clone), tx_clone));
+
     let state = AppState {
         dir: Arc::new(dir),
+        tx,
     };
 
     let cors = CorsLayer::new()
@@ -58,6 +73,7 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         .route("/labels", get(get_labels));
 
     let app = Router::new()
+        .route("/ws", get(ws_handler))
         .nest("/api", api)
         .nest_service("/", ServeDir::new("static").append_index_html_on_directories(true))
         .layer(cors)
@@ -66,6 +82,63 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+// --- WebSocket handler ---
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(|socket| handle_socket(socket, state))
+}
+
+async fn handle_socket(socket: WebSocket, state: AppState) {
+    let mut rx = state.tx.subscribe();
+    let (mut sender, mut _receiver) = socket.split();
+    loop {
+        match rx.recv().await {
+            Ok(msg) => {
+                let text_msg = Message::Text(msg.into());
+                if sender.send(text_msg).await.is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+// --- Background polling task ---
+
+async fn run_poller(dir: Arc<String>, tx: broadcast::Sender<String>) {
+    let mut prev: HashMap<String, (String, i64)> = HashMap::new();
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if let Ok(tasks) = bd::list_tasks(&dir, None, None).await {
+            let curr: HashMap<String, (String, i64)> = tasks
+                .iter()
+                .map(|t| (t.id.clone(), (t.status.clone(), t.priority.unwrap_or(3))))
+                .collect();
+            for (id, (status, prio)) in &curr {
+                if let Some((prev_status, prev_prio)) = prev.get(id) {
+                    if status != prev_status || prio != prev_prio {
+                        let msg_type = if status == "closed" {
+                            "task_closed"
+                        } else if prev_status == "closed" {
+                            "task_reopened"
+                        } else {
+                            "task_updated"
+                        };
+                        let _ = tx.send(format!(r#"{{"type":"{}","id":"{}"}}"#, msg_type, id));
+                    }
+                } else {
+                    let _ = tx.send(format!(r#"{{"type":"task_created","id":"{}"}}"#, id));
+                }
+            }
+            prev = curr;
+        }
+    }
 }
 
 // --- Query param structs ---
@@ -229,7 +302,7 @@ async fn post_comment(
     }
 }
 
-// ── Dependency handlers ───────────────────────────────────────────────────────
+// -- Dependency handlers ---
 
 #[derive(Deserialize)]
 pub struct DepListQuery {
