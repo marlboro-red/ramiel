@@ -7,3 +7,4 @@
 [2m2026-03-13T02:51:31.249878Z[0m [32m INFO[0m spawning agent [3magent_id[0m[2m=[0m5 [3mtask_id[0m[2m=[0m"bdview-k0z" [3mruntime[0m[2m=[0mCLAUDE [3mmodel[0m[2m=[0mclaude-sonnet-4-6
 [2m2026-03-13T02:52:02.057374Z[0m [32m INFO[0m spawning agent [3magent_id[0m[2m=[0m6 [3mtask_id[0m[2m=[0m"bdview-cb9" [3mruntime[0m[2m=[0mCLAUDE [3mmodel[0m[2m=[0mclaude-sonnet-4-6
 [2m2026-03-13T02:52:32.953640Z[0m [32m INFO[0m spawning agent [3magent_id[0m[2m=[0m7 [3mtask_id[0m[2m=[0m"bdview-lsi" [3mruntime[0m[2m=[0mCLAUDE [3mmodel[0m[2m=[0mclaude-sonnet-4-6
+[2m2026-03-13T02:58:53.682276Z[0m [32m INFO[0m agent exited [3magent_id[0m[2m=[0m2 [3mexit_code[0m[2m=[0mSome(1)
