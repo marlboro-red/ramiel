@@ -121,5 +121,42 @@ const API = (() => {
     getDepCycles() {
       return request('/deps/cycles');
     },
+
+    /** POST /api/tasks  { title, type?, priority?, parent?, description?, labels? } */
+    createTask(data) {
+      return request('/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+    },
+
+    /** PATCH /api/tasks/:id  { title?, priority?, status?, type?, assignee?, description?, notes? } */
+    updateTask(id, changes) {
+      return request(`/tasks/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(changes),
+      });
+    },
+
+    /** POST /api/tasks/:id/claim */
+    claimTask(id) {
+      return request(`/tasks/${encodeURIComponent(id)}/claim`, { method: 'POST' });
+    },
+
+    /** POST /api/tasks/:id/close  { reason? } */
+    closeTask(id, reason) {
+      return request(`/tasks/${encodeURIComponent(id)}/close`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reason ? { reason } : {}),
+      });
+    },
+
+    /** POST /api/tasks/:id/reopen */
+    reopenTask(id) {
+      return request(`/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST' });
+    },
   };
 })();
