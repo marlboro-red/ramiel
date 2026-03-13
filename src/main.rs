@@ -47,6 +47,16 @@ async fn main() -> Result<()> {
     // Initial data fetch
     app.trigger_refresh();
 
+    // Fetch current user for my-tasks filter
+    {
+        let tx = app.tx.clone();
+        tokio::spawn(async move {
+            if let Ok(user) = crate::beads::get_current_user().await {
+                let _ = tx.send(AppEvent::UserLoaded(user)).await;
+            }
+        });
+    }
+
     let _guard = TerminalGuard;
     let mut terminal = TerminalGuard::setup()?;
 
@@ -346,9 +356,13 @@ async fn main() -> Result<()> {
                             app.search.clear();
                         }
                         KeyCode::Esc => {
-                            app.search.clear();
-                            app.selected_idx = 0;
-                            app.detail = None;
+                            if !app.search.is_empty() {
+                                app.search.clear();
+                                app.selected_idx = 0;
+                                app.detail = None;
+                            } else {
+                                app.reset_filters();
+                            }
                             app.message = None;
                         }
                         KeyCode::Char('n') => {
@@ -366,6 +380,25 @@ async fn main() -> Result<()> {
                         }
                         KeyCode::Char('o') => {
                             app.initiate_action(PendingAction::Reopen);
+                        }
+                        // Filter/sort controls
+                        KeyCode::Char('s') => {
+                            app.cycle_sort();
+                        }
+                        KeyCode::Char('S') => {
+                            app.reverse_sort();
+                        }
+                        KeyCode::Char('p') => {
+                            app.cycle_priority_filter();
+                        }
+                        KeyCode::Char('t') => {
+                            app.cycle_type_filter();
+                        }
+                        KeyCode::Char('@') => {
+                            app.toggle_my_tasks();
+                        }
+                        KeyCode::Char('!') => {
+                            app.toggle_overdue();
                         }
                         _ => {}
                     }

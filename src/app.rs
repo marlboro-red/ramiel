@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use tokio::sync::mpsc;
+use chrono::{NaiveDate, Utc};
 
 use crate::models::{Comment, Task, TaskDetail};
 
@@ -70,6 +71,83 @@ const ALL_FILTERS: [ViewFilter; FILTER_COUNT] = [
     ViewFilter::InProgress,
     ViewFilter::Blocked,
     ViewFilter::All,
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+pub enum SortField {
+    Priority,
+    Created,
+    Updated,
+    Title,
+    Id,
+}
+
+impl SortField {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Priority => Self::Created,
+            Self::Created => Self::Updated,
+            Self::Updated => Self::Title,
+            Self::Title => Self::Id,
+            Self::Id => Self::Priority,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Priority => "PRI",
+            Self::Created => "CRE",
+            Self::Updated => "UPD",
+            Self::Title => "TTL",
+            Self::Id => "ID",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Copy)]
+pub enum PriorityFilter {
+    Exact(u8),
+    UpTo(u8),
+}
+
+impl PriorityFilter {
+    pub fn label(self) -> String {
+        match self {
+            Self::Exact(n) => format!("P{}", n),
+            Self::UpTo(n) => format!("≤P{}", n),
+        }
+    }
+
+    pub fn matches(self, priority: Option<i64>) -> bool {
+        match self {
+            Self::Exact(n) => priority == Some(n as i64),
+            Self::UpTo(n) => priority.map_or(false, |p| p <= n as i64),
+        }
+    }
+}
+
+pub fn next_priority_filter(current: Option<PriorityFilter>) -> Option<PriorityFilter> {
+    match current {
+        None => Some(PriorityFilter::Exact(0)),
+        Some(PriorityFilter::Exact(0)) => Some(PriorityFilter::Exact(1)),
+        Some(PriorityFilter::Exact(1)) => Some(PriorityFilter::Exact(2)),
+        Some(PriorityFilter::Exact(2)) => Some(PriorityFilter::Exact(3)),
+        Some(PriorityFilter::Exact(3)) => Some(PriorityFilter::Exact(4)),
+        Some(PriorityFilter::Exact(4)) => Some(PriorityFilter::UpTo(1)),
+        Some(PriorityFilter::UpTo(1)) => Some(PriorityFilter::UpTo(2)),
+        Some(PriorityFilter::UpTo(2)) => None,
+        Some(_) => None,
+    }
+}
+
+pub const TYPE_CYCLE: &[Option<&str>] = &[
+    None,
+    Some("bug"),
+    Some("task"),
+    Some("feature"),
+    Some("epic"),
+    Some("chore"),
+    Some("decision"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,6 +339,7 @@ pub enum AppEvent {
     TaskCreated(String),
     CreateFailed(String),
     ActionCompleted(String, bool), // (message, is_success)
+    UserLoaded(String),
 }
 
 #[derive(Debug, Clone)]
@@ -282,7 +361,8 @@ pub struct TreeItem {
 
 pub struct App {
     // Per-filter caches — loaded once at startup, only replaced on 'r'
-    pub cache: [Option<Vec<Task>>; FILTER_COUNT],
+    pub raw_cache: [Option<Vec<Task>>; FILTER_COUNT],
+    pub visible_cache: Vec<Task>,
     pub loads_done: usize,
 
     pub detail: Option<Box<TaskDetail>>,
@@ -296,6 +376,15 @@ pub struct App {
     pub filter: ViewFilter,
     pub search: String,
     pub search_mode: bool,
+
+    // Filter/sort state
+    pub sort_field: SortField,
+    pub sort_ascending: bool,
+    pub priority_filter: Option<PriorityFilter>,
+    pub type_filter: Option<String>,
+    pub my_tasks: bool,
+    pub overdue_only: bool,
+    pub current_user: Option<String>,
 
     // App mode (browsing vs creating)
     pub mode: AppMode,
@@ -328,7 +417,8 @@ pub struct App {
 impl App {
     pub fn new(tx: mpsc::Sender<AppEvent>, rx: mpsc::Receiver<AppEvent>) -> Self {
         Self {
-            cache: Default::default(),
+            raw_cache: Default::default(),
+            visible_cache: Vec::new(),
             loads_done: 0,
             detail: None,
             detail_cache: HashMap::new(),
@@ -339,6 +429,13 @@ impl App {
             filter: ViewFilter::Ready,
             search: String::new(),
             search_mode: false,
+            sort_field: SortField::Priority,
+            sort_ascending: true,
+            priority_filter: None,
+            type_filter: None,
+            my_tasks: false,
+            overdue_only: false,
+            current_user: None,
             mode: AppMode::Browsing,
             create_form: None,
             status_message: None,
@@ -357,11 +454,89 @@ impl App {
         }
     }
 
-    /// Tasks for the current filter (unfiltered).
+    /// Tasks for the current filter after all filters/sort applied.
     pub fn current_tasks(&self) -> &[Task] {
-        self.cache[self.filter.index()]
+        &self.visible_cache
+    }
+
+    /// Total unfiltered count for current filter (for header display).
+    pub fn raw_task_count(&self) -> usize {
+        self.raw_cache[self.filter.index()]
             .as_deref()
             .unwrap_or(&[])
+            .len()
+    }
+
+    /// Recompute visible_cache from raw_cache applying all active filters and sort.
+    fn recompute_visible(&mut self) {
+        let raw: Vec<Task> = self.raw_cache[self.filter.index()]
+            .as_deref()
+            .unwrap_or(&[])
+            .to_vec();
+
+        let today = Utc::now().date_naive();
+        let priority_filter = self.priority_filter;
+        let type_filter = self.type_filter.clone();
+        let my_tasks = self.my_tasks;
+        let overdue_only = self.overdue_only;
+        let current_user = self.current_user.clone();
+        let sort_field = self.sort_field;
+        let sort_ascending = self.sort_ascending;
+
+        let mut visible: Vec<Task> = raw.into_iter().filter(|t| {
+            if let Some(pf) = priority_filter {
+                if !pf.matches(t.priority) {
+                    return false;
+                }
+            }
+            if let Some(ref tf) = type_filter {
+                if t.issue_type.as_deref() != Some(tf.as_str()) {
+                    return false;
+                }
+            }
+            if my_tasks {
+                let matches = current_user.as_deref()
+                    .map_or(false, |u| t.owner.as_deref() == Some(u));
+                if !matches {
+                    return false;
+                }
+            }
+            if overdue_only {
+                match t.due.as_deref()
+                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                {
+                    Some(due_date) => {
+                        if due_date >= today {
+                            return false;
+                        }
+                    }
+                    None => return false,
+                }
+            }
+            true
+        }).collect();
+
+        visible.sort_by(|a, b| {
+            let ord = match sort_field {
+                SortField::Priority => {
+                    let pa = a.priority.unwrap_or(999);
+                    let pb = b.priority.unwrap_or(999);
+                    pa.cmp(&pb)
+                }
+                SortField::Created => a.created_at.as_deref().unwrap_or("")
+                    .cmp(b.created_at.as_deref().unwrap_or("")),
+                SortField::Updated => a.updated_at.as_deref().unwrap_or("")
+                    .cmp(b.updated_at.as_deref().unwrap_or("")),
+                SortField::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                SortField::Id => a.id.cmp(&b.id),
+            };
+            if sort_ascending { ord } else { ord.reverse() }
+        });
+
+        self.visible_cache = visible;
+        self.selected_idx = 0;
+        self.detail = None;
+        self.detail_scroll = 0;
     }
 
     /// Build the visible tree items for the task list, respecting search and expand state.
@@ -446,7 +621,7 @@ impl App {
 
     /// Set of task IDs that appear in the Blocked filter cache.
     pub fn blocked_ids(&self) -> HashSet<&str> {
-        self.cache[ViewFilter::Blocked.index()]
+        self.raw_cache[ViewFilter::Blocked.index()]
             .as_deref()
             .unwrap_or(&[])
             .iter()
@@ -522,13 +697,63 @@ impl App {
     /// Switch filter instantly — no fetch, uses cached data.
     pub fn cycle_filter(&mut self) {
         self.filter = self.filter.next();
-        self.selected_idx = 0;
-        self.detail = None;
-        self.detail_scroll = 0;
+        self.recompute_visible();
         if let Some(task) = self.selected_task() {
             let id = task.id.clone();
             self.fetch_detail(id);
         }
+    }
+
+    pub fn cycle_sort(&mut self) {
+        self.sort_field = self.sort_field.next();
+        self.recompute_visible();
+    }
+
+    pub fn reverse_sort(&mut self) {
+        self.sort_ascending = !self.sort_ascending;
+        self.recompute_visible();
+    }
+
+    pub fn cycle_priority_filter(&mut self) {
+        self.priority_filter = next_priority_filter(self.priority_filter);
+        self.recompute_visible();
+    }
+
+    pub fn cycle_type_filter(&mut self) {
+        let current = self.type_filter.as_deref();
+        let idx = TYPE_CYCLE.iter().position(|&x| x == current).unwrap_or(0);
+        let next_idx = (idx + 1) % TYPE_CYCLE.len();
+        self.type_filter = TYPE_CYCLE[next_idx].map(|s| s.to_string());
+        self.recompute_visible();
+    }
+
+    pub fn toggle_my_tasks(&mut self) {
+        self.my_tasks = !self.my_tasks;
+        self.recompute_visible();
+    }
+
+    pub fn toggle_overdue(&mut self) {
+        self.overdue_only = !self.overdue_only;
+        self.recompute_visible();
+    }
+
+    pub fn reset_filters(&mut self) {
+        self.priority_filter = None;
+        self.type_filter = None;
+        self.my_tasks = false;
+        self.overdue_only = false;
+        self.sort_field = SortField::Priority;
+        self.sort_ascending = true;
+        self.recompute_visible();
+    }
+
+    pub fn has_active_filters(&self) -> bool {
+        self.priority_filter.is_some()
+            || self.type_filter.is_some()
+            || self.my_tasks
+            || self.overdue_only
+            || self.sort_field != SortField::Priority
+            || !self.sort_ascending
     }
 
     pub fn scroll_detail_down(&mut self) {
@@ -713,7 +938,8 @@ impl App {
         self.loading = true;
         self.loads_done = 0;
         self.error = None;
-        self.cache = Default::default();
+        self.raw_cache = Default::default();
+        self.visible_cache.clear();
         self.detail_cache.clear();
         self.comments_cache.clear();
 
@@ -837,21 +1063,21 @@ impl App {
     pub fn handle_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::FilterLoaded(filter, tasks) => {
-                self.cache[filter.index()] = Some(tasks);
+                self.raw_cache[filter.index()] = Some(tasks);
                 self.loads_done += 1;
                 if self.loads_done >= FILTER_COUNT {
                     self.loading = false;
                 }
                 if filter == self.filter {
-                    let count = self.tree_items().len();
-                    if self.selected_idx >= count && count > 0 {
-                        self.selected_idx = count - 1;
-                    }
+                    self.recompute_visible();
                     if let Some(task) = self.selected_task() {
                         let id = task.id.clone();
                         self.fetch_detail(id);
                     }
                 }
+            }
+            AppEvent::UserLoaded(user) => {
+                self.current_user = Some(user);
             }
             AppEvent::DetailLoaded(detail) => {
                 self.detail_cache.insert(detail.id.clone(), detail.clone());

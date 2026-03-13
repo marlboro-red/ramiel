@@ -40,6 +40,30 @@ pub async fn reopen_task(id: &str) -> Result<()> {
     run_bd(&["reopen", id]).await.map(|_| ())
 }
 
+async fn run_git(args: &[&str]) -> Result<String> {
+    let output = tokio::process::Command::new("git")
+        .args(args)
+        .output()
+        .await
+        .context("failed to run git")?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        anyhow::bail!("git exited with error: {}", stderr.trim())
+    }
+}
+
+pub async fn get_current_user() -> Result<String> {
+    if let Ok(email) = run_bd(&["config", "get", "user.email"]).await {
+        let email = email.trim().to_string();
+        if !email.is_empty() {
+            return Ok(email);
+        }
+    }
+    run_git(&["config", "user.email"]).await
+}
+
 async fn run_bd(args: &[&str]) -> Result<String> {
     let output = Command::new("bd")
         .args(args)

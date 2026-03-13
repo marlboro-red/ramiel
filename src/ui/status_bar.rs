@@ -70,8 +70,17 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             )),
             border_style(),
         )
+    } else if app.has_active_filters() {
+        (
+            Line::from(vec![
+                Span::styled(" FILTERS ACTIVE — ", default_style().fg(NERV_AMBER)),
+                Span::styled("s:sort  S:rev  p:pri  t:type  @:mine  !:due  ", dim_style()),
+                Span::styled("Esc:RESET-FILTERS", default_style().fg(NERV_AMBER)),
+            ]),
+            border_style(),
+        )
     } else {
-        let hint = " j/k↕  SPC:expand  Tab⇄  f:FILTER  v:GRAPH  R:REFRESH  /:SEARCH  c:CLAIM  x:CLOSE  o:REOPEN  n:NEW  q:ABORT";
+        let hint = " j/k↕  SPC:expand  Tab⇄  f:FILTER  s:sort  p:pri  t:type  @:mine  !:due  v:GRAPH  R:REFRESH  /:SEARCH  c:CLAIM  x:CLOSE  o:REOPEN  n:NEW  q:ABORT";
         (Line::from(Span::styled(hint, dim_style())), border_style())
     };
 

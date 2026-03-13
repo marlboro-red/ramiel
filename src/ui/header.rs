@@ -23,22 +23,59 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         "SYNC:100%".to_string()
     };
 
-    // Task counts for current filter
-    let total = app.current_tasks().len();
+    // Task counts: shown (tree rows) / visible (after filters) / raw (before filters)
+    let raw_total = app.raw_task_count();
+    let visible = app.current_tasks().len();
     let shown = app.tree_items().len();
+    let count_str = if visible < raw_total {
+        format!("  [{}/{}/{}]", shown, visible, raw_total)
+    } else {
+        format!("  [{}/{}]", shown, raw_total)
+    };
 
     let left = Span::styled(
         " ◈ TASK VIEWER",
         title_style().add_modifier(Modifier::BOLD),
     );
-    let mid_parts = vec![
+
+    let mut mid_parts = vec![
         Span::styled("  PATTERN:", dim_style()),
         Span::styled("BLUE", default_style().fg(NERV_PURPLE).add_modifier(Modifier::BOLD)),
         Span::styled("  AT:", dim_style()),
         Span::styled("ACTIVE", default_style().fg(NERV_GREEN)),
         Span::styled(format!("  {}", sync_str), dim_style()),
-        Span::styled(format!("  [{}/{}]", shown, total), dim_style()),
+        Span::styled(count_str, dim_style()),
     ];
+
+    // Filter badges
+    if let Some(pf) = app.priority_filter {
+        mid_parts.push(Span::styled(
+            format!("  PRI:{}", pf.label()),
+            default_style().fg(NERV_AMBER),
+        ));
+    }
+    if let Some(ref tf) = app.type_filter {
+        mid_parts.push(Span::styled(
+            format!("  TYPE:{}", tf.to_uppercase()),
+            default_style().fg(NERV_AMBER),
+        ));
+    }
+    if app.my_tasks {
+        mid_parts.push(Span::styled("  @:ME", default_style().fg(NERV_GREEN)));
+    }
+    if app.overdue_only {
+        mid_parts.push(Span::styled("  !DUE", default_style().fg(NERV_RED)));
+    }
+
+    // Sort indicator (dim if default priority/ascending, amber if changed)
+    let sort_dir = if app.sort_ascending { "▲" } else { "▼" };
+    let sort_label = format!("  SORT:{}{}", app.sort_field.label(), sort_dir);
+    let sort_color = if app.has_active_filters() || app.sort_field != crate::app::SortField::Priority || !app.sort_ascending {
+        NERV_AMBER
+    } else {
+        NERV_DIM_GREEN
+    };
+    mid_parts.push(Span::styled(sort_label, default_style().fg(sort_color)));
 
     // Compute used width for mid parts
     let left_len = " ◈ TASK VIEWER".len();
