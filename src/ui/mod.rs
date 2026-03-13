@@ -4,6 +4,7 @@ pub mod detail;
 pub mod graph;
 pub mod header;
 pub mod label_popup;
+pub mod preset_picker;
 pub mod status_bar;
 pub mod task_list;
 pub mod theme;
@@ -54,5 +55,10 @@ pub fn render(frame: &mut Frame, app: &App) {
     // Render label popup (autocomplete / selector) when label input is active
     if app.label_input.is_some() {
         label_popup::render(frame, app);
+    }
+
+    // Render preset picker overlay
+    if app.show_preset_picker {
+        preset_picker::render(frame, app);
     }
 }

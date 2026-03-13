@@ -40,12 +40,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         }
     };
 
-    let display_st = app.display_status(task);
+    let display_st = app.display_status(&task);
     let inner_w = area.width.saturating_sub(4) as usize;
     let blocked_ids = app.blocked_ids();
 
     let lines = match &app.detail {
-        Some(detail) => build_graph(task, display_st, detail, inner_w, &blocked_ids),
+        Some(detail) => build_graph(&task, display_st, detail, inner_w, &blocked_ids),
         None => vec![
             Line::raw(""),
             Line::from(Span::styled(
@@ -62,7 +62,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(para, area);
 }
 
-fn dep_status(dep: &DepTask, blocked_ids: &HashSet<&str>) -> &'static str {
+fn dep_status(dep: &DepTask, blocked_ids: &HashSet<String>) -> &'static str {
     let raw = dep.status.as_deref().unwrap_or("open");
     if raw == "open" && blocked_ids.contains(dep.id.as_str()) {
         "blocked"
@@ -82,7 +82,7 @@ fn build_graph(
     display_st: &str,
     detail: &TaskDetail,
     inner_w: usize,
-    blocked_ids: &HashSet<&str>,
+    blocked_ids: &HashSet<String>,
 ) -> Vec<Line<'static>> {
     let deps = detail.dependencies.as_deref().unwrap_or(&[]);
 
@@ -165,7 +165,7 @@ fn render_horiz_boxes(
     deps: &[&DepTask],
     dep_inner: usize,
     indent: usize,
-    blocked_ids: &HashSet<&str>,
+    blocked_ids: &HashSet<String>,
 ) -> Vec<Line<'static>> {
     let mut row0: Vec<Span<'static>> = vec![Span::raw(spaces(indent))];
     let mut row1: Vec<Span<'static>> = vec![Span::raw(spaces(indent))];
@@ -400,7 +400,7 @@ fn render_centered_dep_box(
     inner_w: usize,
     center: usize,
     accent: ratatui::style::Color,
-    blocked_ids: &HashSet<&str>,
+    blocked_ids: &HashSet<String>,
 ) -> Vec<Line<'static>> {
     let box_inner = inner_w.saturating_sub(4).min(44);
     let box_total = box_inner + 2;

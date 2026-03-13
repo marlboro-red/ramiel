@@ -7,7 +7,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::App;
+use crate::app::{App, SortField};
 use super::theme::*;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -36,37 +36,46 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     // Filter badges (middle)
     let mut filter_parts: Vec<Span<'static>> = Vec::new();
-    if let Some(pf) = app.priority_filter {
+
+    if let Some(ref preset_name) = app.active_preset {
+        // Show preset name instead of individual filter pills
         filter_parts.push(Span::styled(
-            format!(" pri:{}", pf.label()),
-            steel_style(),
+            format!(" [{}]", preset_name),
+            default_style().fg(NERV_ORANGE).add_modifier(Modifier::BOLD),
         ));
-    }
-    if let Some(ref tf) = app.type_filter {
-        filter_parts.push(Span::styled(
-            format!(" type:{}", tf.to_lowercase()),
-            steel_style(),
-        ));
-    }
-    if app.my_tasks {
-        filter_parts.push(Span::styled(" @me", steel_style()));
-    }
-    if app.overdue_only {
-        filter_parts.push(Span::styled(" !due", default_style().fg(NERV_SOFT_RED)));
-    }
-    if !app.label_filter.is_empty() {
-        filter_parts.push(Span::styled(
-            format!(" #{}", app.label_filter.join(",")),
-            steel_style(),
-        ));
-    }
-    // Sort indicator (only if non-default)
-    if app.sort_field != crate::app::SortField::Priority || !app.sort_ascending {
-        let sort_dir = if app.sort_ascending { "▲" } else { "▼" };
-        filter_parts.push(Span::styled(
-            format!(" sort:{}{}", app.sort_field.label().to_lowercase(), sort_dir),
-            steel_style(),
-        ));
+    } else {
+        if let Some(pf) = app.priority_filter {
+            filter_parts.push(Span::styled(
+                format!(" pri:{}", pf.label()),
+                steel_style(),
+            ));
+        }
+        if let Some(ref tf) = app.type_filter {
+            filter_parts.push(Span::styled(
+                format!(" type:{}", tf.to_lowercase()),
+                steel_style(),
+            ));
+        }
+        if app.my_tasks {
+            filter_parts.push(Span::styled(" @me", steel_style()));
+        }
+        if app.overdue_only {
+            filter_parts.push(Span::styled(" !due", default_style().fg(NERV_SOFT_RED)));
+        }
+        if !app.label_filter.is_empty() {
+            filter_parts.push(Span::styled(
+                format!(" #{}", app.label_filter.join(",")),
+                steel_style(),
+            ));
+        }
+        // Sort indicator (only if non-default)
+        if app.sort_field != crate::app::SortField::Priority || !app.sort_ascending {
+            let sort_dir = if app.sort_ascending { "▲" } else { "▼" };
+            filter_parts.push(Span::styled(
+                format!(" sort:{}{}", app.sort_field.label().to_lowercase(), sort_dir),
+                steel_style(),
+            ));
+        }
     }
 
     let filter_len: usize = filter_parts.iter().map(|s| s.content.len()).sum();

@@ -1,5 +1,6 @@
 mod app;
 mod beads;
+mod config;
 mod models;
 mod ui;
 
@@ -56,6 +57,17 @@ async fn main() -> Result<()> {
         tokio::spawn(async move {
             if let Ok(user) = crate::beads::get_current_user().await {
                 let _ = tx.send(AppEvent::UserLoaded(user)).await;
+            }
+        });
+    }
+
+    // Load saved presets from config file
+    {
+        let tx = app.tx.clone();
+        tokio::spawn(async move {
+            let presets = crate::config::load_presets().await;
+            if !presets.is_empty() {
+                let _ = tx.send(AppEvent::PresetsLoaded(presets)).await;
             }
         });
     }
@@ -247,7 +259,7 @@ async fn main() -> Result<()> {
                 } else if app.pending_action.is_some() {
                     // Confirmation / reason-input mode
                     match &app.pending_action {
-                        Some(PendingAction::CloseWithReason(_, _, _)) => match key.code {
+                        Some(PendingAction::CloseWithReason(_, _)) => match key.code {
                             KeyCode::Enter => app.confirm_action(),
                             KeyCode::Esc => app.cancel_action(),
                             KeyCode::Backspace => app.reason_backspace(),
@@ -258,7 +270,7 @@ async fn main() -> Result<()> {
                             KeyCode::Char('y') => app.confirm_action(),
                             KeyCode::Char('n') | KeyCode::Esc => app.cancel_action(),
                             KeyCode::Char('r') => {
-                                if matches!(app.pending_action, Some(PendingAction::Close(_, _))) {
+                                if matches!(app.pending_action, Some(PendingAction::Close(_))) {
                                     app.start_reason_input();
                                 }
                             }
@@ -289,7 +301,68 @@ async fn main() -> Result<()> {
                         }
                         _ => {}
                     }
+                } else if app.preset_input.is_some() {
+                    // Preset name input / overwrite confirm
+                    let overwrite = app.preset_input.as_ref().map_or(false, |pi| pi.overwrite_confirm);
+                    if overwrite {
+                        match key.code {
+                            KeyCode::Char('y') => {
+                                app.confirm_preset_overwrite();
+                            }
+                            KeyCode::Char('n') | KeyCode::Esc => {
+                                app.preset_input = None;
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        match key.code {
+                            KeyCode::Esc => {
+                                app.preset_input = None;
+                            }
+                            KeyCode::Enter => {
+                                app.try_save_preset_input();
+                            }
+                            KeyCode::Backspace => {
+                                if let Some(ref mut pi) = app.preset_input {
+                                    pi.name.pop();
+                                }
+                            }
+                            KeyCode::Char(c) => {
+                                if let Some(ref mut pi) = app.preset_input {
+                                    pi.name.push(c);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if app.show_preset_picker {
+                    match key.code {
+                        KeyCode::Esc => {
+                            app.close_preset_picker();
+                        }
+                        KeyCode::Enter => {
+                            let idx = app.preset_picker_idx;
+                            app.apply_preset(idx);
+                            app.close_preset_picker();
+                        }
+                        KeyCode::Char('j') | KeyCode::Down => {
+                            if app.preset_picker_idx + 1 < app.presets.len() {
+                                app.preset_picker_idx += 1;
+                            }
+                        }
+                        KeyCode::Char('k') | KeyCode::Up => {
+                            if app.preset_picker_idx > 0 {
+                                app.preset_picker_idx -= 1;
+                            }
+                        }
+                        KeyCode::Char('d') => {
+                            let idx = app.preset_picker_idx;
+                            app.delete_preset(idx);
+                        }
+                        _ => {}
+                    }
                 } else {
+                    // Normal browsing mode
                     match key.code {
                         KeyCode::Char('q') | KeyCode::Char('Q') => {
                             break;
@@ -446,6 +519,20 @@ async fn main() -> Result<()> {
                         }
                         KeyCode::Char('!') => {
                             app.toggle_overdue();
+                        }
+                        // Preset controls (bdview-cb9)
+                        KeyCode::Char('W') => {
+                            app.start_preset_input();
+                        }
+                        KeyCode::Char('P') => {
+                            app.open_preset_picker();
+                        }
+                        KeyCode::Char('0') => {
+                            app.reset_filters();
+                        }
+                        KeyCode::Char(c) if ('1'..='9').contains(&c) => {
+                            let idx = (c as u8 - b'1') as usize;
+                            app.apply_preset(idx);
                         }
                         _ => {}
                     }

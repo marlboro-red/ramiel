@@ -1,6 +1,6 @@
 use ratatui::{
     layout::{Alignment, Rect},
-    style::Style,
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
     Frame,
@@ -14,6 +14,34 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         (confirm_bar_content(action), Style::default().fg(NERV_SOFT_AMBER))
     } else if let Some(ref input) = app.label_input {
         (label_input_content(input), Style::default().fg(NERV_SOFT_GREEN))
+    } else if let Some(ref pi) = app.preset_input {
+        let line = if pi.overwrite_confirm {
+            Line::from(vec![
+                Span::styled(" Overwrite '", default_style().fg(NERV_AMBER)),
+                Span::styled(
+                    pi.name.clone(),
+                    default_style().fg(NERV_ORANGE).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("'? ", default_style().fg(NERV_AMBER)),
+                Span::styled("[y] yes  [n] cancel", dim_style()),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled(" Save preset as: ", title_style()),
+                Span::styled(pi.name.clone(), default_style()),
+                Span::styled("█", default_style()),
+                Span::styled("  [Enter] save  [Esc] cancel", dim_style()),
+            ])
+        };
+        (line, Style::default().fg(NERV_SOFT_AMBER))
+    } else if app.show_preset_picker {
+        (
+            Line::from(Span::styled(
+                " j/k:nav  Enter:load  d:delete  Esc:close",
+                dim_style(),
+            )),
+            border_style(),
+        )
     } else if app.mode == AppMode::Creating {
         (
             Line::from(Span::styled(
