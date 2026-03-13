@@ -2,12 +2,18 @@ use ratatui::{
     layout::Rect,
     style::Modifier,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, List, ListItem, ListState},
+    widgets::{Block, Borders, List, ListItem, ListState},
     Frame,
 };
 
 use crate::app::{App, Focus};
 use super::theme::*;
+
+/// Strip the common project prefix from an ID (e.g. "bdview-ckk" → "ckk").
+/// Finds the last '-' and returns everything after it; falls back to full id.
+fn short_id(id: &str) -> &str {
+    id.rfind('-').map(|i| &id[i + 1..]).unwrap_or(id)
+}
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let tree = app.tree_items();
@@ -16,7 +22,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let total = tasks.len();
     let shown = tree.len();
 
-    let title = format!(" [{}] ISSUES {}/{} ", app.filter.label(), shown, total);
+    let title = format!(" {} — {}/{} ", app.filter.label().to_lowercase(), shown, total);
 
     let focused = matches!(app.focus, Focus::List);
     let border_st = if focused {
@@ -26,11 +32,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let block = Block::default()
-        .title(Span::styled(title, title_style()))
+        .title(Span::styled(title, steel_style()))
         .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
         .border_style(border_st)
         .style(default_style());
+
+    // Owner column width — trim email to username portion
+    let owner_col_w = 12usize;
 
     let items: Vec<ListItem> = tree
         .iter()
@@ -39,44 +47,68 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             let display_st = app.display_status(task);
             let icon = status_icon(display_st);
             let color = status_color(display_st);
-            let label = status_label(display_st);
 
-            let prio = task
+            let prio_str = task
                 .priority
                 .map(|p| format!("P{}", p))
                 .unwrap_or_else(|| "  ".to_string());
 
-            // Tree indent + expand indicator
-            let indent = "  ".repeat(item.depth);
+            // Tree indent: subtle vertical bar for children
+            let indent_str: String = if item.depth > 0 {
+                format!("{}  ", "│ ".repeat(item.depth - 1))
+            } else {
+                String::new()
+            };
             let tree_sym = if item.has_children {
-                if item.is_expanded { "▼ " } else { "▶ " }
+                if item.is_expanded { "▾ " } else { "▸ " }
             } else if item.depth > 0 {
-                "· "
+                "  "
             } else {
                 "  "
             };
 
-            // Available width for title
-            let prefix_fixed = indent.len() + tree_sym.len() + 2 + 1; // borders + icon
-            let id_part = task.id.clone();
-            let tag_part = format!(" {} [{}]", prio, label);
-            let avail = area.width.saturating_sub(
-                2 + prefix_fixed as u16 + id_part.len() as u16 + tag_part.len() as u16 + 1,
-            ) as usize;
+            // Short ID (strip project prefix)
+            let short = short_id(&task.id);
+
+            // Owner: username before '@', truncated
+            let owner_str = task.owner.as_deref().unwrap_or("")
+                .split('@').next().unwrap_or("")
+                .chars().take(owner_col_w).collect::<String>();
+
+            // Available width for title: subtract fixed columns
+            // Format: <indent><tree> <icon> <prio>  <short_id>  <title...>  <owner>
+            let fixed = 2 // border
+                + indent_str.len()
+                + tree_sym.len()
+                + 2  // icon + space
+                + prio_str.len()
+                + 2  // spacing
+                + short.len()
+                + 2  // spacing
+                + owner_col_w
+                + 1; // trailing space
+            let avail = (area.width as usize).saturating_sub(fixed);
             let title_trunc = if task.title.len() > avail {
                 format!("{}…", &task.title[..avail.saturating_sub(1)])
             } else {
                 task.title.clone()
             };
+            // Pad title to fill column
+            let title_padded = format!("{:<width$}", title_trunc, width = avail);
 
             let line = Line::from(vec![
-                Span::raw(indent),
+                Span::raw(indent_str),
                 Span::styled(tree_sym, dim_style()),
                 Span::styled(format!("{} ", icon), default_style().fg(color)),
-                Span::styled(id_part, default_style().add_modifier(Modifier::BOLD)),
-                Span::raw(" "),
-                Span::styled(title_trunc, default_style()),
-                Span::styled(tag_part, default_style().fg(color)),
+                Span::styled(prio_str, steel_style()),
+                Span::raw("  "),
+                Span::styled(short.to_string(), default_style().add_modifier(Modifier::BOLD)),
+                Span::raw("  "),
+                Span::styled(title_padded, content_style()),
+                Span::styled(
+                    format!("{:>width$} ", owner_str, width = owner_col_w),
+                    dim_style(),
+                ),
             ]);
 
             ListItem::new(line)
@@ -91,7 +123,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let list = List::new(items)
         .block(block)
         .highlight_style(selected_style())
-        .highlight_symbol("▶ ");
+        .highlight_symbol("  "); // blank symbol — full row highlight does the work
 
     frame.render_stateful_widget(list, area, &mut state);
 }

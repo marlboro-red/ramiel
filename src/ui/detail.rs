@@ -2,7 +2,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap},
     Frame,
 };
 
@@ -10,9 +10,18 @@ use crate::app::{App, Focus};
 use super::theme::*;
 
 fn label_color(label: &str) -> Color {
-    let palette = [NERV_GREEN, NERV_ORANGE, NERV_AMBER, NERV_PURPLE, NERV_RED];
+    // Muted palette for labels
+    let palette = [NERV_SOFT_GREEN, NERV_ORANGE, NERV_SOFT_AMBER, NERV_PURPLE, NERV_SOFT_RED];
     let hash = label.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
     palette[(hash as usize) % palette.len()]
+}
+
+/// Section header: simple underlined separator
+fn section_header(title: &'static str) -> Line<'static> {
+    Line::from(Span::styled(
+        format!("  {}", title),
+        steel_style().add_modifier(Modifier::UNDERLINED),
+    ))
 }
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -24,16 +33,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     };
 
     let block = Block::default()
-        .title(Span::styled(" ◈ ISSUE DETAIL ", title_style()))
+        .title(Span::styled(" detail ", steel_style()))
         .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
         .border_style(border_st)
         .style(default_style());
 
     if app.loading && app.current_tasks().is_empty() {
         let para = Paragraph::new(Line::from(Span::styled(
-            "  [ LOADING... ]",
-            default_style().add_modifier(Modifier::SLOW_BLINK),
+            "  loading…",
+            dim_style().add_modifier(Modifier::SLOW_BLINK),
         )))
         .block(block);
         frame.render_widget(para, area);
@@ -44,7 +52,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Some(t) => t,
         None => {
             let para = Paragraph::new(Line::from(Span::styled(
-                "  No tasks available",
+                "  no tasks",
                 dim_style(),
             )))
             .block(block);
@@ -56,23 +64,25 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::raw(""));
 
+    // Title — prominent
+    lines.push(Line::from(Span::styled(
+        format!("  {}", task.title),
+        content_style().add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::raw(""));
+
+    // Field rows: steel label, white value
     // ID
     lines.push(Line::from(vec![
-        Span::styled("  ID:     ", dim_style()),
-        Span::styled(task.id.clone(), default_style().add_modifier(Modifier::BOLD)),
+        Span::styled("  id       ", steel_style()),
+        Span::styled(task.id.clone(), default_style()),
     ]));
 
-    // TITLE
-    lines.push(Line::from(vec![
-        Span::styled("  TITLE:  ", dim_style()),
-        Span::styled(task.title.clone(), default_style()),
-    ]));
-
-    // TYPE
+    // TYPE (only if present)
     if let Some(ref t) = task.issue_type {
         lines.push(Line::from(vec![
-            Span::styled("  TYPE:   ", dim_style()),
-            Span::styled(t.clone(), default_style()),
+            Span::styled("  type     ", steel_style()),
+            Span::styled(t.clone(), content_style()),
         ]));
     }
 
@@ -81,52 +91,52 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let st_color = status_color(display_st);
     let st_label = status_label(display_st);
     lines.push(Line::from(vec![
-        Span::styled("  STATUS: ", dim_style()),
-        Span::styled(
-            format!("▌{}▐", st_label),
-            default_style().fg(st_color).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled("  status   ", steel_style()),
+        Span::styled(st_label, content_style().fg(st_color).add_modifier(Modifier::BOLD)),
     ]));
 
     // PRIORITY
     if let Some(p) = task.priority {
-        let filled = (4_i64.saturating_sub(p)).max(0) as usize * 2;
-        let empty = 10_usize.saturating_sub(filled);
-        let bar = format!("{}{} P{}", "█".repeat(filled), "░".repeat(empty), p);
+        let prio_color = match p {
+            1 => NERV_SOFT_RED,
+            2 => NERV_ORANGE,
+            3 => NERV_SOFT_AMBER,
+            _ => NERV_STEEL,
+        };
         lines.push(Line::from(vec![
-            Span::styled("  PRIO:   ", dim_style()),
-            Span::styled(bar, default_style().fg(NERV_AMBER)),
+            Span::styled("  priority ", steel_style()),
+            Span::styled(format!("P{}", p), content_style().fg(prio_color)),
         ]));
     }
 
-    // CLAIMED
-    let claimed = if task.status == "in_progress" {
-        task.owner.as_deref().unwrap_or("—")
-    } else {
-        "—"
-    };
-    lines.push(Line::from(vec![
-        Span::styled("  CLAIM:  ", dim_style()),
-        Span::styled(claimed.to_string(), default_style()),
-    ]));
+    // OWNER (only if in_progress or has owner)
+    if let Some(ref owner) = task.owner {
+        if task.status == "in_progress" || !owner.is_empty() {
+            let display_owner = owner.split('@').next().unwrap_or(owner);
+            lines.push(Line::from(vec![
+                Span::styled("  owner    ", steel_style()),
+                Span::styled(display_owner.to_string(), content_style()),
+            ]));
+        }
+    }
 
-    // PARENT
+    // PARENT (only if present)
     if let Some(ref par) = task.parent {
         lines.push(Line::from(vec![
-            Span::styled("  PARENT: ", dim_style()),
-            Span::styled(par.clone(), default_style().fg(NERV_PURPLE)),
+            Span::styled("  parent   ", steel_style()),
+            Span::styled(par.clone(), content_style().fg(NERV_PURPLE)),
         ]));
     }
 
-    // LABELS — rendered as colored pills
+    // LABELS
     if let Some(ref labels) = task.labels {
         if !labels.is_empty() {
-            let mut pill_spans = vec![Span::styled("  LABELS: ", dim_style())];
+            let mut pill_spans = vec![Span::styled("  labels   ", steel_style())];
             for label in labels {
                 let color = label_color(label);
                 pill_spans.push(Span::styled(
                     format!("[{}]", label),
-                    default_style().fg(color).add_modifier(Modifier::BOLD),
+                    default_style().fg(color),
                 ));
                 pill_spans.push(Span::raw(" "));
             }
@@ -138,7 +148,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     // Detail section (if loaded)
     if let Some(ref detail) = app.detail {
-        // Split dependencies by type
         let blocked_by: Vec<_> = detail
             .dependencies
             .as_deref()
@@ -164,10 +173,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             .collect();
 
         if !blocked_by.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "  ─── BLOCKED BY ───────────────────",
-                dim_style(),
-            )));
+            lines.push(section_header("blocked by"));
             let blocked_ids = app.blocked_ids();
             for dep in &blocked_by {
                 let raw_status = dep.status.as_deref().unwrap_or("open");
@@ -178,46 +184,42 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 } else {
                     raw_status
                 };
-                let status_tag = format!(" [{}]", status_label(effective_status));
                 let st_color = status_color(effective_status);
-                let title = dep.title.as_deref().unwrap_or("").to_string();
+                let title = dep.title.as_deref().unwrap_or("");
+                // Dim closed/done deps
+                let title_style = if effective_status == "closed" { dim_style() } else { steel_style() };
                 lines.push(Line::from(vec![
-                    Span::styled("  └─◁ ", default_style().fg(NERV_RED)),
-                    Span::styled(dep.id.clone(), default_style().add_modifier(Modifier::BOLD)),
-                    Span::styled(status_tag, default_style().fg(st_color)),
-                    Span::styled(format!("  {}", title), dim_style()),
+                    Span::styled("  ◁ ", content_style().fg(NERV_SOFT_RED)),
+                    Span::styled(dep.id.clone(), content_style().fg(st_color)),
+                    Span::styled(format!("  {}", title), title_style),
                 ]));
             }
             lines.push(Line::raw(""));
         }
 
         if !parents.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "  ─── PARENT ───────────────────────",
-                dim_style(),
-            )));
+            lines.push(section_header("parent"));
             for dep in &parents {
-                let title = dep.title.as_deref().unwrap_or("").to_string();
+                let title = dep.title.as_deref().unwrap_or("");
                 lines.push(Line::from(vec![
-                    Span::styled("  └─▲ ", default_style().fg(NERV_PURPLE)),
-                    Span::styled(dep.id.clone(), default_style().fg(NERV_PURPLE)),
-                    Span::styled(format!("  {}", title), dim_style()),
+                    Span::styled("  ▲ ", content_style().fg(NERV_PURPLE)),
+                    Span::styled(dep.id.clone(), content_style().fg(NERV_PURPLE)),
+                    Span::styled(format!("  {}", title), steel_style()),
                 ]));
             }
             lines.push(Line::raw(""));
         }
 
         if !other_deps.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "  ─── DEPENDENCIES ─────────────────",
-                dim_style(),
-            )));
+            lines.push(section_header("dependencies"));
             for dep in &other_deps {
-                let title = dep.title.as_deref().unwrap_or("").to_string();
+                let title = dep.title.as_deref().unwrap_or("");
+                let st = dep.status.as_deref().unwrap_or("open");
+                let dep_style = if st == "closed" { dim_style() } else { steel_style() };
                 lines.push(Line::from(vec![
-                    Span::styled("  └─► ", default_style().fg(NERV_AMBER)),
+                    Span::styled("  ► ", content_style().fg(NERV_SOFT_AMBER)),
                     Span::styled(dep.id.clone(), default_style()),
-                    Span::styled(format!("  {}", title), dim_style()),
+                    Span::styled(format!("  {}", title), dep_style),
                 ]));
             }
             lines.push(Line::raw(""));
@@ -226,14 +228,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         // DESCRIPTION
         if let Some(ref desc) = detail.description {
             if !desc.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    "  ─── DESCRIPTION ──────────────────",
-                    dim_style(),
-                )));
+                lines.push(section_header("description"));
+                lines.push(Line::raw(""));
                 for text_line in desc.lines() {
                     lines.push(Line::from(Span::styled(
                         format!("  {}", text_line),
-                        default_style().fg(NERV_WHITE),
+                        content_style(),
                     )));
                 }
                 lines.push(Line::raw(""));
@@ -243,14 +243,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         // ACCEPTANCE CRITERIA
         if let Some(ref ac) = detail.acceptance_criteria {
             if !ac.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    "  ─── ACCEPTANCE CRITERIA ──────────",
-                    dim_style(),
-                )));
+                lines.push(section_header("acceptance criteria"));
+                lines.push(Line::raw(""));
                 for text_line in ac.lines() {
                     lines.push(Line::from(Span::styled(
                         format!("  {}", text_line),
-                        default_style().fg(NERV_WHITE),
+                        content_style(),
                     )));
                 }
                 lines.push(Line::raw(""));
@@ -260,14 +258,12 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         // NOTES
         if let Some(ref notes) = detail.notes {
             if !notes.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    "  ─── NOTES ────────────────────────",
-                    dim_style(),
-                )));
+                lines.push(section_header("notes"));
+                lines.push(Line::raw(""));
                 for text_line in notes.lines() {
                     lines.push(Line::from(Span::styled(
                         format!("  {}", text_line),
-                        default_style().fg(NERV_WHITE),
+                        content_style(),
                     )));
                 }
                 lines.push(Line::raw(""));
@@ -275,7 +271,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         }
     } else if !app.loading {
         lines.push(Line::from(Span::styled(
-            "  [ fetching detail... ]",
+            "  fetching…",
             dim_style().add_modifier(Modifier::ITALIC),
         )));
     }

@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::{Block, Borders, Paragraph},
     Frame,
 };
 
@@ -11,84 +11,80 @@ use super::theme::*;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let (content, border_st) = if let Some(ref action) = app.pending_action {
-        (confirm_bar_content(action), Style::default().fg(NERV_AMBER))
+        (confirm_bar_content(action), Style::default().fg(NERV_SOFT_AMBER))
     } else if let Some(ref input) = app.label_input {
-        (label_input_content(input), Style::default().fg(NERV_GREEN))
+        (label_input_content(input), Style::default().fg(NERV_SOFT_GREEN))
     } else if app.mode == AppMode::Creating {
         (
             Line::from(Span::styled(
-                " [ CREATE MODE ] Tab:next  Shift+Tab:prev  Ctrl+S:submit  Esc:cancel",
+                " create  tab next  shift+tab prev  ctrl+s submit  esc cancel",
                 dim_style(),
             )),
             border_style(),
         )
     } else if let Some((ref msg, is_success, _)) = app.action_message {
-        let color = if is_success { NERV_GREEN } else { NERV_RED };
+        let color = if is_success { NERV_SOFT_GREEN } else { NERV_SOFT_RED };
         (
-            Line::from(Span::styled(format!(" {}", msg), default_style().fg(color))),
+            Line::from(Span::styled(format!(" {}", msg), steel_style().fg(color))),
             border_style(),
         )
     } else if app.search_mode {
         (
             Line::from(vec![
-                Span::styled(" SEARCH: ", title_style()),
-                Span::styled(app.search.clone(), default_style()),
+                Span::styled(" / ", title_style()),
+                Span::styled(app.search.clone(), content_style()),
                 Span::styled("█", default_style()),
-                Span::styled("  [Esc] cancel", dim_style()),
+                Span::styled("  esc cancel", dim_style()),
             ]),
             border_style(),
         )
     } else if let Some(ref msg) = app.status_message {
         (
             Line::from(vec![
-                Span::styled(" ✓ ", Style::default().fg(NERV_GREEN)),
-                Span::styled(msg.clone(), default_style().fg(NERV_WHITE)),
-                Span::styled("  [R] refresh", dim_style()),
+                Span::styled(" ✓ ", steel_style().fg(NERV_SOFT_GREEN)),
+                Span::styled(msg.clone(), content_style()),
+                Span::styled("  r refresh", dim_style()),
             ]),
             border_style(),
         )
     } else if let Some(ref msg) = app.message {
         (
-            Line::from(Span::styled(
-                format!(" {}", msg),
-                default_style().fg(NERV_GREEN),
-            )),
+            Line::from(Span::styled(format!(" {}", msg), default_style())),
             border_style(),
         )
     } else if let Some(ref err) = app.error {
         (
             Line::from(vec![
-                Span::styled(" ✖ ERROR: ", default_style().fg(NERV_RED)),
-                Span::styled(err.clone(), default_style().fg(NERV_RED)),
-                Span::styled("  [R] retry", dim_style()),
+                Span::styled(" error  ", steel_style().fg(NERV_SOFT_RED)),
+                Span::styled(err.clone(), content_style().fg(NERV_SOFT_RED)),
+                Span::styled("  r retry", dim_style()),
             ]),
             border_style(),
         )
     } else if app.loading {
         (
             Line::from(Span::styled(
-                " [ SYNCING WITH MAGI... ]",
-                default_style().fg(NERV_AMBER),
+                " syncing…",
+                default_style().fg(NERV_SOFT_AMBER),
             )),
             border_style(),
         )
     } else if app.has_active_filters() {
         (
             Line::from(vec![
-                Span::styled(" FILTERS ACTIVE — ", default_style().fg(NERV_AMBER)),
-                Span::styled("s:sort  S:rev  p:pri  t:type  @:mine  !:due  #:label  ", dim_style()),
-                Span::styled("Esc:RESET-FILTERS", default_style().fg(NERV_AMBER)),
+                Span::styled(" filters active  ", steel_style().fg(NERV_SOFT_AMBER)),
+                Span::styled("s sort  p priority  t type  @ mine  ! due  # label  ", dim_style()),
+                Span::styled("esc reset", steel_style().fg(NERV_SOFT_AMBER)),
             ]),
             border_style(),
         )
     } else {
-        let hint = " j/k↕  SPC:expand  Tab⇄  f:FILTER  s:sort  p:pri  t:type  @:mine  !:due  v:GRAPH  C:comments  L:+label  ^L:-label  #:label-filter  R:REFRESH  /:SEARCH  c:CLAIM  x:CLOSE  o:REOPEN  n:NEW  q:ABORT";
+        let hint = " ↑↓ navigate  space expand  tab focus  / search  f filter  s sort  v graph  r refresh  c claim  x close  n new  q quit";
         (Line::from(Span::styled(hint, dim_style())), border_style())
     };
 
     let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Thick)
+        .borders(Borders::TOP)
         .border_style(border_st)
         .style(default_style());
 
@@ -102,13 +98,13 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 fn label_input_content(input: &crate::app::LabelInput) -> Line<'static> {
     match input.mode {
         LabelInputMode::Add => Line::from(vec![
-            Span::styled(" ADD LABEL: ", title_style()),
-            Span::styled(input.text.clone(), default_style().fg(NERV_WHITE)),
-            Span::styled("█", default_style().fg(NERV_GREEN)),
-            Span::styled("  Tab:complete  ↑↓:suggest  Enter:add  Esc:cancel", dim_style()),
+            Span::styled(" + label  ", steel_style()),
+            Span::styled(input.text.clone(), content_style()),
+            Span::styled("█", default_style()),
+            Span::styled("  tab complete  ↑↓ suggest  enter add  esc cancel", dim_style()),
         ]),
         LabelInputMode::RemoveSelect => Line::from(vec![
-            Span::styled(" REMOVE LABEL — ", title_style()),
+            Span::styled(" - label  ", steel_style()),
             Span::styled(
                 if !input.suggestions.is_empty() {
                     input.suggestions.get(input.suggestion_idx)
@@ -117,15 +113,15 @@ fn label_input_content(input: &crate::app::LabelInput) -> Line<'static> {
                 } else {
                     String::new()
                 },
-                default_style().fg(NERV_ORANGE).add_modifier(ratatui::style::Modifier::BOLD),
+                content_style().fg(NERV_ORANGE).add_modifier(ratatui::style::Modifier::BOLD),
             ),
-            Span::styled("  ↑↓:select  Enter:remove  Esc:cancel", dim_style()),
+            Span::styled("  ↑↓ select  enter remove  esc cancel", dim_style()),
         ]),
         LabelInputMode::Filter => Line::from(vec![
-            Span::styled(" FILTER BY LABEL: ", title_style()),
-            Span::styled(input.text.clone(), default_style().fg(NERV_WHITE)),
-            Span::styled("█", default_style().fg(NERV_GREEN)),
-            Span::styled("  Tab:complete  ↑↓:suggest  Enter:apply  Esc:cancel", dim_style()),
+            Span::styled(" # filter  ", steel_style()),
+            Span::styled(input.text.clone(), content_style()),
+            Span::styled("█", default_style()),
+            Span::styled("  tab complete  ↑↓ suggest  enter apply  esc cancel", dim_style()),
         ]),
     }
 }
@@ -135,58 +131,58 @@ fn confirm_bar_content(action: &PendingAction) -> Line<'static> {
         PendingAction::Claim(id, title) => {
             let truncated = truncate_title(title, 40);
             Line::from(vec![
-                Span::styled(" ⚠ Claim ", default_style().fg(NERV_AMBER)),
-                Span::styled(id.clone(), default_style().fg(NERV_ORANGE)),
-                Span::styled(format!(" \"{}\"", truncated), default_style().fg(NERV_WHITE)),
-                Span::styled("?  ", default_style().fg(NERV_AMBER)),
-                Span::styled("[y]", default_style().fg(NERV_GREEN)),
-                Span::styled("es  ", dim_style()),
-                Span::styled("[n]", default_style().fg(NERV_RED)),
-                Span::styled("o  ", dim_style()),
-                Span::styled("[Esc] cancel", dim_style()),
+                Span::styled(" claim ", steel_style().fg(NERV_SOFT_AMBER)),
+                Span::styled(id.clone(), content_style().fg(NERV_ORANGE)),
+                Span::styled(format!(" \"{}\"", truncated), content_style()),
+                Span::styled("  ", dim_style()),
+                Span::styled("y", content_style().fg(NERV_SOFT_GREEN)),
+                Span::styled(" yes  ", dim_style()),
+                Span::styled("n", content_style().fg(NERV_SOFT_RED)),
+                Span::styled(" no  ", dim_style()),
+                Span::styled("esc cancel", dim_style()),
             ])
         }
         PendingAction::Close(id, title) => {
             let truncated = truncate_title(title, 35);
             Line::from(vec![
-                Span::styled(" ⚠ Close ", default_style().fg(NERV_AMBER)),
-                Span::styled(id.clone(), default_style().fg(NERV_ORANGE)),
-                Span::styled(format!(" \"{}\"", truncated), default_style().fg(NERV_WHITE)),
-                Span::styled("?  ", default_style().fg(NERV_AMBER)),
-                Span::styled("[y]", default_style().fg(NERV_GREEN)),
-                Span::styled("es  ", dim_style()),
-                Span::styled("[n]", default_style().fg(NERV_RED)),
-                Span::styled("o  ", dim_style()),
-                Span::styled("[r]", default_style().fg(NERV_AMBER)),
-                Span::styled("eason  ", dim_style()),
-                Span::styled("[Esc] cancel", dim_style()),
+                Span::styled(" close ", steel_style().fg(NERV_SOFT_AMBER)),
+                Span::styled(id.clone(), content_style().fg(NERV_ORANGE)),
+                Span::styled(format!(" \"{}\"", truncated), content_style()),
+                Span::styled("  ", dim_style()),
+                Span::styled("y", content_style().fg(NERV_SOFT_GREEN)),
+                Span::styled(" yes  ", dim_style()),
+                Span::styled("n", content_style().fg(NERV_SOFT_RED)),
+                Span::styled(" no  ", dim_style()),
+                Span::styled("r", content_style().fg(NERV_SOFT_AMBER)),
+                Span::styled(" reason  ", dim_style()),
+                Span::styled("esc cancel", dim_style()),
             ])
         }
         PendingAction::CloseWithReason(id, title, reason) => Line::from(vec![
-            Span::styled(" ⚠ Close ", default_style().fg(NERV_AMBER)),
+            Span::styled(" close ", steel_style().fg(NERV_SOFT_AMBER)),
             Span::styled(
                 format!("{} \"{}\"", id, truncate_title(title, 25)),
-                default_style().fg(NERV_ORANGE),
+                content_style().fg(NERV_ORANGE),
             ),
-            Span::styled(" — Reason: ", default_style().fg(NERV_AMBER)),
-            Span::styled(reason.clone(), default_style().fg(NERV_WHITE)),
-            Span::styled("█  ", default_style().fg(NERV_GREEN)),
-            Span::styled("[Enter]", default_style().fg(NERV_GREEN)),
+            Span::styled("  reason: ", steel_style()),
+            Span::styled(reason.clone(), content_style()),
+            Span::styled("█  ", default_style()),
+            Span::styled("enter", content_style().fg(NERV_SOFT_GREEN)),
             Span::styled(" submit  ", dim_style()),
-            Span::styled("[Esc] cancel", dim_style()),
+            Span::styled("esc cancel", dim_style()),
         ]),
         PendingAction::Reopen(id, title) => {
             let truncated = truncate_title(title, 38);
             Line::from(vec![
-                Span::styled(" ⚠ Reopen ", default_style().fg(NERV_AMBER)),
-                Span::styled(id.clone(), default_style().fg(NERV_ORANGE)),
-                Span::styled(format!(" \"{}\"", truncated), default_style().fg(NERV_WHITE)),
-                Span::styled("?  ", default_style().fg(NERV_AMBER)),
-                Span::styled("[y]", default_style().fg(NERV_GREEN)),
-                Span::styled("es  ", dim_style()),
-                Span::styled("[n]", default_style().fg(NERV_RED)),
-                Span::styled("o  ", dim_style()),
-                Span::styled("[Esc] cancel", dim_style()),
+                Span::styled(" reopen ", steel_style().fg(NERV_SOFT_AMBER)),
+                Span::styled(id.clone(), content_style().fg(NERV_ORANGE)),
+                Span::styled(format!(" \"{}\"", truncated), content_style()),
+                Span::styled("  ", dim_style()),
+                Span::styled("y", content_style().fg(NERV_SOFT_GREEN)),
+                Span::styled(" yes  ", dim_style()),
+                Span::styled("n", content_style().fg(NERV_SOFT_RED)),
+                Span::styled(" no  ", dim_style()),
+                Span::styled("esc cancel", dim_style()),
             ])
         }
     }
