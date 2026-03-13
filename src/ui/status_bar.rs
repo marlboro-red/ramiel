@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::{App, AppMode, LabelInputMode, PendingAction};
+use crate::app::{App, AppMode, LabelInputMode, PendingAction, ViewMode};
 use super::theme::*;
 
 pub fn render(frame: &mut Frame, area: Rect, app: &App) {
@@ -46,6 +46,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         (
             Line::from(Span::styled(
                 " create  tab next  shift+tab prev  ctrl+s submit  esc cancel",
+                dim_style(),
+            )),
+            border_style(),
+        )
+    } else if app.mode == AppMode::Editing {
+        (
+            Line::from(Span::styled(
+                " [ EDIT MODE ] Tab:next  Shift+Tab:prev  ←/→:cycle  Ctrl+S:submit  Esc:cancel",
                 dim_style(),
             )),
             border_style(),
@@ -107,7 +115,11 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             border_style(),
         )
     } else {
-        let hint = " ↑↓ navigate  space expand  tab focus  / search  f filter  s sort  v graph  r refresh  c claim  x close  n new  q quit";
+        let hint = match app.view_mode {
+            ViewMode::Comments => " j/k↕  Tab⇄  a:ADD  C:timeline  R:refresh  /:search  g/G:top/bot  n:new  q:quit",
+            ViewMode::Timeline => " j/k↕  Tab⇄  C:detail  R:refresh  /:search  g/G:top/bot  n:new  q:quit",
+            _ => " ↑↓ navigate  space expand  tab focus  / search  f filter  s sort  v graph  r refresh  c claim  x close  e edit  n new  q quit",
+        };
         (Line::from(Span::styled(hint, dim_style())), border_style())
     };
 

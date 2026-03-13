@@ -17,7 +17,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 use tokio::sync::mpsc;
 use tokio::time;
 
-use app::{App, AppEvent, AppMode, CreateField, Focus, PendingAction, ViewMode};
+use app::{App, AppEvent, AppMode, CreateField, EditField, Focus, PendingAction, ViewMode};
 
 struct TerminalGuard;
 
@@ -256,6 +256,104 @@ async fn main() -> Result<()> {
                         }
                         _ => {}
                     }
+                } else if app.mode == AppMode::Editing {
+                    match key.code {
+                        KeyCode::Esc => {
+                            app.close_edit_modal();
+                        }
+                        KeyCode::Tab => {
+                            if let Some(ref mut form) = app.edit_form {
+                                let next = form.focused_field.next();
+                                form.focused_field = next;
+                            }
+                        }
+                        KeyCode::BackTab => {
+                            if let Some(ref mut form) = app.edit_form {
+                                let prev = form.focused_field.prev();
+                                form.focused_field = prev;
+                            }
+                        }
+                        KeyCode::Enter if ctrl => {
+                            app.submit_edit_form();
+                        }
+                        KeyCode::Char('s') if ctrl => {
+                            app.submit_edit_form();
+                        }
+                        KeyCode::Enter => {
+                            let is_desc = app
+                                .edit_form
+                                .as_ref()
+                                .map_or(false, |f| f.focused_field == EditField::Description);
+                            if is_desc {
+                                if let Some(ref mut form) = app.edit_form {
+                                    form.insert_char_at_focused('\n');
+                                }
+                            } else {
+                                app.submit_edit_form();
+                            }
+                        }
+                        KeyCode::Left => {
+                            if let Some(ref mut form) = app.edit_form {
+                                match form.focused_field {
+                                    EditField::IssueType => form.cycle_type_prev(),
+                                    EditField::Priority => form.cycle_priority_prev(),
+                                    EditField::Status => form.cycle_status_prev(),
+                                    _ => form.move_cursor_left_focused(),
+                                }
+                            }
+                        }
+                        KeyCode::Right => {
+                            if let Some(ref mut form) = app.edit_form {
+                                match form.focused_field {
+                                    EditField::IssueType => form.cycle_type_next(),
+                                    EditField::Priority => form.cycle_priority_next(),
+                                    EditField::Status => form.cycle_status_next(),
+                                    _ => form.move_cursor_right_focused(),
+                                }
+                            }
+                        }
+                        KeyCode::Char('h') if !ctrl => {
+                            if let Some(ref mut form) = app.edit_form {
+                                match form.focused_field {
+                                    EditField::IssueType => form.cycle_type_prev(),
+                                    EditField::Priority => form.cycle_priority_prev(),
+                                    EditField::Status => form.cycle_status_prev(),
+                                    _ => form.insert_char_at_focused('h'),
+                                }
+                            }
+                        }
+                        KeyCode::Char('l') if !ctrl => {
+                            if let Some(ref mut form) = app.edit_form {
+                                match form.focused_field {
+                                    EditField::IssueType => form.cycle_type_next(),
+                                    EditField::Priority => form.cycle_priority_next(),
+                                    EditField::Status => form.cycle_status_next(),
+                                    _ => form.insert_char_at_focused('l'),
+                                }
+                            }
+                        }
+                        KeyCode::Home => {
+                            if let Some(ref mut form) = app.edit_form {
+                                form.move_cursor_home_focused();
+                            }
+                        }
+                        KeyCode::End => {
+                            if let Some(ref mut form) = app.edit_form {
+                                form.move_cursor_end_focused();
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            if let Some(ref mut form) = app.edit_form {
+                                form.delete_char_before_focused();
+                            }
+                        }
+                        KeyCode::Char(c) if !ctrl => {
+                            if let Some(ref mut form) = app.edit_form {
+                                form.insert_char_at_focused(c);
+                            }
+                        }
+                        _ => {}
+                    }
                 } else if app.pending_action.is_some() {
                     // Confirmation / reason-input mode
                     match &app.pending_action {
@@ -474,6 +572,11 @@ async fn main() -> Result<()> {
                                 app.reset_filters();
                             }
                             app.message = None;
+                        }
+                        KeyCode::Char('e') => {
+                            if app.detail.is_some() {
+                                app.open_edit_modal();
+                            }
                         }
                         KeyCode::Char('n') => {
                             app.open_create_modal();
