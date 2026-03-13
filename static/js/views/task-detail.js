@@ -109,6 +109,166 @@ const TaskDetailView = (() => {
     return parts || '<span style="color:var(--text-muted);font-size:12px">None</span>';
   }
 
+  // ── Inline editing helpers ─────────────────────────────────────────────────
+
+  const ISSUE_TYPES = ['task', 'bug', 'feature', 'chore', 'epic', 'decision'];
+  const STATUSES    = ['open', 'in_progress', 'blocked', 'deferred', 'closed'];
+
+  function flashEl(el, success) {
+    el.style.transition = 'background 0.1s';
+    el.style.background = success ? 'rgba(57,255,20,0.15)' : 'rgba(255,32,32,0.15)';
+    setTimeout(() => { el.style.background = ''; }, 600);
+  }
+
+  async function patchField(field, value, el) {
+    try {
+      await API.updateTask(currentId, { [field]: value });
+      flashEl(el, true);
+    } catch (err) {
+      flashEl(el, false);
+      showBanner(err.message, 'error');
+      throw err;
+    }
+  }
+
+  function makeEditableText(el, field) {
+    el.title = 'Click to edit';
+    el.style.cursor = 'text';
+    el.addEventListener('dblclick', async () => {
+      const orig = el.textContent;
+      el.contentEditable = 'true';
+      el.style.outline = '1px solid var(--nerv-orange)';
+      el.focus();
+
+      const finish = async () => {
+        el.contentEditable = 'false';
+        el.style.outline = '';
+        const newVal = el.textContent.trim();
+        if (newVal && newVal !== orig) {
+          try { await patchField(field, newVal, el); }
+          catch (_) { el.textContent = orig; }
+        } else {
+          el.textContent = orig;
+        }
+      };
+
+      el.onblur  = finish;
+      el.onkeydown = (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); el.blur(); }
+        if (e.key === 'Escape') { el.textContent = orig; el.blur(); }
+      };
+    });
+  }
+
+  function makeSelectField(el, field, options) {
+    const select = document.createElement('select');
+    select.className = 'filter-select';
+    select.style.fontSize = 'var(--font-size-sm)';
+    options.forEach(o => {
+      const opt = document.createElement('option');
+      opt.value = o;
+      opt.textContent = o;
+      if (el.textContent.trim() === o) opt.selected = true;
+      select.appendChild(opt);
+    });
+    select.onchange = async () => {
+      try {
+        await patchField(field, select.value, select);
+      } catch (_) {}
+    };
+    el.replaceWith(select);
+    return select;
+  }
+
+  function renderActionButtons(task) {
+    const isClosed = task.status === 'closed';
+    const isClaimed = !!task.owner;
+    return `
+      <div id="action-buttons" style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.5rem">
+        ${!isClosed ? `
+          <button class="btn" id="btn-claim" title="Set status to in_progress and assign to yourself">
+            ◆ Claim
+          </button>
+          <button class="btn" id="btn-close" style="color:var(--nerv-red);border-color:var(--nerv-red)" title="Close this task">
+            ■ Close
+          </button>
+        ` : `
+          <button class="btn" id="btn-reopen" style="color:var(--nerv-orange);border-color:var(--nerv-orange)" title="Reopen this task">
+            ◇ Reopen
+          </button>
+        `}
+      </div>
+    `;
+  }
+
+  function attachActionHandlers(task) {
+    const claimBtn  = document.getElementById('btn-claim');
+    const closeBtn  = document.getElementById('btn-close');
+    const reopenBtn = document.getElementById('btn-reopen');
+
+    if (claimBtn) {
+      claimBtn.addEventListener('click', async () => {
+        claimBtn.disabled = true;
+        try {
+          await API.claimTask(currentId);
+          flashEl(claimBtn, true);
+          showBanner('Claimed — status set to in_progress', 'success');
+          // Refresh detail
+          const task = await API.getTask(currentId);
+          const statusEl = document.getElementById('inline-status');
+          if (statusEl) statusEl.value = task.status;
+          const ownerEl = document.getElementById('inline-owner');
+          if (ownerEl) ownerEl.textContent = task.owner || '-';
+        } catch (err) {
+          flashEl(claimBtn, false);
+          showBanner(err.message, 'error');
+          claimBtn.disabled = false;
+        }
+      });
+    }
+
+    if (closeBtn) {
+      closeBtn.addEventListener('click', async () => {
+        const reason = prompt('Close reason (optional):');
+        if (reason === null) return; // cancelled
+        closeBtn.disabled = true;
+        try {
+          await API.closeTask(currentId, reason || undefined);
+          showBanner('Task closed', 'success');
+          // Re-render
+          const task = await API.getTask(currentId);
+          const comments = await API.getComments(currentId).catch(() => []);
+          const deps = await API.getDeps(currentId, 'both').catch(() => []);
+          const cycles = await API.getDepCycles().catch(() => []);
+          const container = document.getElementById('main-content').querySelector('#app-view');
+          if (container) renderDetail(container, task, comments, deps, cycles);
+        } catch (err) {
+          closeBtn.disabled = false;
+          showBanner(err.message, 'error');
+        }
+      });
+    }
+
+    if (reopenBtn) {
+      reopenBtn.addEventListener('click', async () => {
+        reopenBtn.disabled = true;
+        try {
+          await API.reopenTask(currentId);
+          showBanner('Task reopened', 'success');
+          const task = await API.getTask(currentId);
+          const comments = await API.getComments(currentId).catch(() => []);
+          const deps = await API.getDeps(currentId, 'both').catch(() => []);
+          const cycles = await API.getDepCycles().catch(() => []);
+          const container = document.getElementById('main-content').querySelector('#app-view');
+          if (container) renderDetail(container, task, comments, deps, cycles);
+        } catch (err) {
+          reopenBtn.disabled = false;
+          showBanner(err.message, 'error');
+        }
+      });
+    }
+  }
+
   function renderDetail(container, task, comments, rawDeps, cycles) {
     const labelsHtml = (task.labels || [])
       .map((l) => labelPillHtml(l, true))
@@ -153,7 +313,8 @@ const TaskDetailView = (() => {
                 ${priorityHtml(task.priority)}
                 <a href="#/graph/${encodeURIComponent(task.id)}" style="font-size:var(--font-size-sm);color:var(--nerv-dim-green);text-decoration:none;margin-left:.5rem">⬡ Graph</a>
               </div>
-              <div class="detail-title">${escapeHtml(task.title)}</div>
+              <div class="detail-title" id="inline-title" title="Double-click to edit">${escapeHtml(task.title)}</div>
+              ${renderActionButtons(task)}
             </div>
 
             <!-- Description -->
@@ -242,16 +403,20 @@ const TaskDetailView = (() => {
             <div class="detail-panel">
               <div class="detail-panel-title">Details</div>
               <div class="detail-field">
-                <span class="detail-field-key">Type</span>
-                <span class="detail-field-val">${escapeHtml(task.issue_type || '-')}</span>
+                <span class="detail-field-key">Status</span>
+                <span class="detail-field-val" id="inline-status-wrap">${statusPillHtml(task.status)}</span>
               </div>
               <div class="detail-field">
-                <span class="detail-field-key">Owner</span>
-                <span class="detail-field-val" style="color:var(--nerv-amber)">${escapeHtml(task.owner || '-')}</span>
+                <span class="detail-field-key">Type</span>
+                <span class="detail-field-val" id="inline-type">${escapeHtml(task.issue_type || '-')}</span>
               </div>
               <div class="detail-field">
                 <span class="detail-field-key">Priority</span>
-                <span class="detail-field-val">${priorityHtml(task.priority)}</span>
+                <span class="detail-field-val" id="inline-priority">${priorityHtml(task.priority)}</span>
+              </div>
+              <div class="detail-field">
+                <span class="detail-field-key">Owner</span>
+                <span class="detail-field-val" id="inline-owner" style="color:var(--nerv-amber)" title="Double-click to edit">${escapeHtml(task.owner || '-')}</span>
               </div>
               ${task.parent ? `
               <div class="detail-field">
@@ -288,6 +453,62 @@ const TaskDetailView = (() => {
 
     // Close autocomplete on outside click
     document.addEventListener('click', onOutsideClick);
+
+    // ── Attach inline edit handlers ───────────────────────────────────────────
+    attachActionHandlers(task);
+
+    // Title: double-click to edit
+    const titleEl = document.getElementById('inline-title');
+    if (titleEl) makeEditableText(titleEl, 'title');
+
+    // Owner (assignee): double-click to edit
+    const ownerEl = document.getElementById('inline-owner');
+    if (ownerEl) makeEditableText(ownerEl, 'assignee');
+
+    // Status: replace with select
+    const statusWrap = document.getElementById('inline-status-wrap');
+    if (statusWrap) {
+      const sel = document.createElement('select');
+      sel.className = 'filter-select';
+      sel.id = 'inline-status';
+      sel.style.fontSize = 'var(--font-size-sm)';
+      STATUSES.forEach(s => {
+        const o = document.createElement('option');
+        o.value = s;
+        o.textContent = s;
+        if (s === task.status) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.onchange = async () => {
+        try { await patchField('status', sel.value, sel); }
+        catch (_) { sel.value = task.status; }
+      };
+      statusWrap.replaceWith(sel);
+    }
+
+    // Type: replace with select
+    const typeEl = document.getElementById('inline-type');
+    if (typeEl) makeSelectField(typeEl, 'type', ISSUE_TYPES);
+
+    // Priority: replace with select
+    const prioEl = document.getElementById('inline-priority');
+    if (prioEl) {
+      const sel = document.createElement('select');
+      sel.className = 'filter-select';
+      sel.style.fontSize = 'var(--font-size-sm)';
+      [0,1,2,3,4].forEach(p => {
+        const o = document.createElement('option');
+        o.value = p;
+        o.textContent = `P${p}`;
+        if (p === task.priority) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.onchange = async () => {
+        try { await patchField('priority', Number(sel.value), sel); }
+        catch (_) { sel.value = task.priority; }
+      };
+      prioEl.replaceWith(sel);
+    }
   }
 
   function onOutsideClick(e) {
