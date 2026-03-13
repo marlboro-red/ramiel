@@ -3,9 +3,9 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, Query, State,
     },
-    http::StatusCode,
-    response::IntoResponse,
-    routing::{delete, get, post},
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use futures_util::stream::StreamExt;
@@ -70,7 +70,22 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         .route("/deps/cycles", get(get_dep_cycles))
         .route("/search", get(search))
         .route("/query", get(query))
-        .route("/labels", get(get_labels));
+        .route("/labels", get(get_labels))
+        // Graph
+        .route("/graph", get(graph_all))
+        .route("/graph/:id", get(graph_single))
+        .route("/graph/:id/dot", get(graph_single_dot))
+        .route("/graph/:id/json", get(graph_single_json))
+        // CRUD
+        .route("/tasks", post(create_task))
+        .route("/tasks/:id", patch(update_task))
+        .route("/tasks/:id/claim", post(claim_task))
+        .route("/tasks/:id/close", post(close_task))
+        .route("/tasks/:id/reopen", post(reopen_task))
+        // Stats & epics
+        .route("/stats", get(get_stats))
+        .route("/stats/counts", get(get_counts))
+        .route("/epics", get(get_epics));
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -382,6 +397,232 @@ async fn remove_dep(
 /// GET /api/deps/cycles
 async fn get_dep_cycles(State(state): State<AppState>) -> impl IntoResponse {
     match bd::dep_cycles(state.dir.as_str()).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+// ── Graph handlers ────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct GraphQuery {
+    pub format: Option<String>,
+}
+
+fn plain_text(s: String) -> Response {
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], s).into_response()
+}
+
+/// GET /api/graph[?format=html|dot|json]  — full graph
+async fn graph_all(
+    State(state): State<AppState>,
+    Query(params): Query<GraphQuery>,
+) -> impl IntoResponse {
+    let dir = state.dir.as_str();
+    match params.format.as_deref().unwrap_or("html") {
+        "dot" => match bd::graph_dot(dir, None).await {
+            Ok(s) => plain_text(s),
+            Err(e) => internal_error(e).into_response(),
+        },
+        "json" => match bd::graph_json(dir, None).await {
+            Ok(data) => (StatusCode::OK, Json(data)).into_response(),
+            Err(e) => internal_error(e).into_response(),
+        },
+        _ => match bd::graph_html(dir, None).await {
+            Ok(s) => Html(s).into_response(),
+            Err(e) => internal_error(e).into_response(),
+        },
+    }
+}
+
+/// GET /api/graph/:id[?format=html|dot|json]
+async fn graph_single(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<GraphQuery>,
+) -> impl IntoResponse {
+    let dir = state.dir.as_str();
+    match params.format.as_deref().unwrap_or("html") {
+        "dot" => match bd::graph_dot(dir, Some(&id)).await {
+            Ok(s) => plain_text(s),
+            Err(e) => internal_error(e).into_response(),
+        },
+        "json" => match bd::graph_json(dir, Some(&id)).await {
+            Ok(data) => (StatusCode::OK, Json(data)).into_response(),
+            Err(e) => internal_error(e).into_response(),
+        },
+        _ => match bd::graph_html(dir, Some(&id)).await {
+            Ok(s) => Html(s).into_response(),
+            Err(e) => internal_error(e).into_response(),
+        },
+    }
+}
+
+/// GET /api/graph/:id/dot
+async fn graph_single_dot(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match bd::graph_dot(state.dir.as_str(), Some(&id)).await {
+        Ok(s) => plain_text(s),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/graph/:id/json
+async fn graph_single_json(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match bd::graph_json(state.dir.as_str(), Some(&id)).await {
+        Ok(data) => (StatusCode::OK, Json(data)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+// ── Task CRUD handlers ────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct CreateTaskBody {
+    pub title: String,
+    #[serde(rename = "type")]
+    pub issue_type: Option<String>,
+    pub priority: Option<u8>,
+    pub parent: Option<String>,
+    pub description: Option<String>,
+    pub labels: Option<Vec<String>>,
+}
+
+/// POST /api/tasks
+async fn create_task(
+    State(state): State<AppState>,
+    Json(body): Json<CreateTaskBody>,
+) -> impl IntoResponse {
+    if body.title.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "title is required"})),
+        ).into_response();
+    }
+    let labels = body.labels.unwrap_or_default();
+    match bd::create_task(
+        state.dir.as_str(),
+        &body.title,
+        body.issue_type.as_deref(),
+        body.priority,
+        body.parent.as_deref(),
+        body.description.as_deref(),
+        &labels,
+    ).await {
+        Ok(id) => (StatusCode::CREATED, Json(serde_json::json!({"id": id}))).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpdateTaskBody {
+    pub title: Option<String>,
+    pub priority: Option<u8>,
+    pub status: Option<String>,
+    #[serde(rename = "type")]
+    pub issue_type: Option<String>,
+    pub assignee: Option<String>,
+    pub description: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// PATCH /api/tasks/:id
+async fn update_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateTaskBody>,
+) -> impl IntoResponse {
+    match bd::update_task(
+        state.dir.as_str(),
+        &id,
+        body.title.as_deref(),
+        body.priority,
+        body.status.as_deref(),
+        body.issue_type.as_deref(),
+        body.assignee.as_deref(),
+        body.description.as_deref(),
+        body.notes.as_deref(),
+    ).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// POST /api/tasks/:id/claim
+async fn claim_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match bd::claim_task(state.dir.as_str(), &id).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct CloseTaskBody {
+    pub reason: Option<String>,
+}
+
+/// POST /api/tasks/:id/close
+async fn close_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<CloseTaskBody>>,
+) -> impl IntoResponse {
+    let reason = body.and_then(|b| b.reason.clone());
+    match bd::close_task(state.dir.as_str(), &id, reason.as_deref()).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// POST /api/tasks/:id/reopen
+async fn reopen_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match bd::reopen_task(state.dir.as_str(), &id).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+// ── Stats & epics handlers ────────────────────────────────────────────────────
+
+/// GET /api/stats
+async fn get_stats(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::get_stats(state.dir.as_str()).await {
+        Ok(s) => (StatusCode::OK, Json(s)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CountsQuery {
+    pub group_by: Option<String>,
+}
+
+/// GET /api/stats/counts?group_by=status|priority|type|assignee
+async fn get_counts(
+    State(state): State<AppState>,
+    Query(params): Query<CountsQuery>,
+) -> impl IntoResponse {
+    let group_by = params.group_by.as_deref().unwrap_or("status");
+    match bd::count_by(state.dir.as_str(), group_by).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/epics
+async fn get_epics(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::epic_status(state.dir.as_str()).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => internal_error(e).into_response(),
     }

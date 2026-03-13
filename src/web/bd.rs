@@ -220,3 +220,304 @@ pub async fn dep_cycles(dir: &str) -> Result<serde_json::Value> {
         .context("bd dep cycles failed")?;
     serde_json::from_str(&raw).context("failed to parse bd dep cycles output")
 }
+
+// ── Graph ─────────────────────────────────────────────────────────────────────
+
+/// Return the self-contained D3.js HTML page for the full graph or a specific issue.
+pub async fn graph_html(dir: &str, id: Option<&str>) -> Result<String> {
+    let raw = match id {
+        Some(id) => run_bd(dir, &["graph", id, "--html"]).await?,
+        None     => run_bd(dir, &["graph", "--all", "--html"]).await?,
+    };
+    Ok(raw)
+}
+
+/// Return Graphviz DOT format for the full graph or a specific issue.
+pub async fn graph_dot(dir: &str, id: Option<&str>) -> Result<String> {
+    let raw = match id {
+        Some(id) => run_bd(dir, &["graph", id, "--dot"]).await?,
+        None     => run_bd(dir, &["graph", "--all", "--dot"]).await?,
+    };
+    Ok(raw)
+}
+
+#[derive(serde::Serialize)]
+pub struct GraphNode {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: Option<i64>,
+    #[serde(rename = "type")]
+    pub issue_type: Option<String>,
+    pub parent: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct GraphEdge {
+    pub source: String,
+    pub target: String,
+    #[serde(rename = "type")]
+    pub edge_type: String,
+}
+
+#[derive(serde::Serialize)]
+pub struct GraphData {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center: Option<String>,
+}
+
+/// Build structured graph JSON from task list + DOT edge parsing.
+/// For full graph: id=None; for scoped graph: id=Some("issue-id")
+pub async fn graph_json(dir: &str, id: Option<&str>) -> Result<GraphData> {
+    // Get nodes from task list
+    let raw_list = run_bd(dir, &["list", "--limit", "0", "--json"]).await?;
+    let all_tasks: Vec<Task> = serde_json::from_str(&raw_list)
+        .context("failed to parse task list for graph")?;
+
+    // Get DOT output to extract edges
+    let dot = graph_dot(dir, id).await.unwrap_or_default();
+
+    // Parse edges from DOT: lines like `"source" -> "target" [...]`
+    let mut edges: Vec<GraphEdge> = Vec::new();
+    let mut edge_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for line in dot.lines() {
+        let line = line.trim();
+        if let Some(arrow_pos) = line.find("->") {
+            let left  = line[..arrow_pos].trim().trim_matches('"');
+            let right = &line[arrow_pos + 2..];
+            // right may be `"target" [label="..."]` or just `"target"`
+            let target_end = right.find('[').unwrap_or(right.len());
+            let target = right[..target_end].trim().trim_matches('"').trim_matches(';');
+
+            if left.is_empty() || target.is_empty() {
+                continue;
+            }
+
+            // Determine edge type from label attribute
+            let edge_type = if line.contains("label=\"blocks\"") {
+                "blocks"
+            } else if line.contains("label=\"parent") || line.contains("label=\"child") {
+                "parent-child"
+            } else {
+                "related"
+            };
+
+            let key = format!("{}:{}->{}", edge_type, left, target);
+            if edge_ids.insert(key) {
+                edges.push(GraphEdge {
+                    source: left.to_string(),
+                    target: target.to_string(),
+                    edge_type: edge_type.to_string(),
+                });
+                edge_ids.insert(format!("node:{}", left));
+                edge_ids.insert(format!("node:{}", target));
+            }
+        }
+    }
+
+    // Also add parent-child edges from task parent fields
+    for t in &all_tasks {
+        if let Some(ref parent) = t.parent {
+            let key = format!("parent-child:{}->{}", parent, t.id);
+            if edge_ids.insert(key) {
+                edges.push(GraphEdge {
+                    source: parent.clone(),
+                    target: t.id.clone(),
+                    edge_type: "parent-child".to_string(),
+                });
+            }
+        }
+    }
+
+    // Determine node set: if scoped, only include nodes reachable from DOT; else all
+    let node_ids: std::collections::HashSet<String> = if id.is_some() {
+        edges.iter()
+            .flat_map(|e| [e.source.clone(), e.target.clone()])
+            .chain(id.map(|s| s.to_string()))
+            .collect()
+    } else {
+        all_tasks.iter().map(|t| t.id.clone()).collect()
+    };
+
+    let nodes: Vec<GraphNode> = all_tasks
+        .into_iter()
+        .filter(|t| node_ids.contains(&t.id))
+        .map(|t| GraphNode {
+            id: t.id,
+            title: t.title,
+            status: t.status,
+            priority: t.priority,
+            issue_type: t.issue_type,
+            parent: t.parent,
+        })
+        .collect();
+
+    Ok(GraphData {
+        nodes,
+        edges,
+        center: id.map(|s| s.to_string()),
+    })
+}
+
+// ── Task CRUD ─────────────────────────────────────────────────────────────────
+
+/// Create a new task. Returns the new task ID string.
+pub async fn create_task(
+    dir: &str,
+    title: &str,
+    issue_type: Option<&str>,
+    priority: Option<u8>,
+    parent: Option<&str>,
+    description: Option<&str>,
+    labels: &[String],
+) -> Result<String> {
+    let prio_str = priority.map(|p| p.to_string());
+    let mut args = vec!["create", title];
+    if let Some(t) = issue_type                  { args.extend_from_slice(&["-t", t]); }
+    if let Some(ref p) = prio_str                { args.extend_from_slice(&["-p", p]); }
+    if let Some(par) = parent                    { args.extend_from_slice(&["--parent", par]); }
+    if let Some(d) = description                 { args.extend_from_slice(&["--description", d]); }
+    for l in labels                              { args.extend_from_slice(&["--label", l.as_str()]); }
+    args.push("--json");
+
+    let raw = run_bd(dir, &args).await.context("bd create failed")?;
+    // bd create --json returns the new task object; extract the id
+    #[derive(serde::Deserialize)]
+    struct Created { id: String }
+    let c: Created = serde_json::from_str(&raw).context("failed to parse bd create output")?;
+    Ok(c.id)
+}
+
+/// Update an existing task. Only provided fields are updated.
+pub async fn update_task(
+    dir: &str,
+    id: &str,
+    title: Option<&str>,
+    priority: Option<u8>,
+    status: Option<&str>,
+    issue_type: Option<&str>,
+    assignee: Option<&str>,
+    description: Option<&str>,
+    notes: Option<&str>,
+) -> Result<()> {
+    let prio_str = priority.map(|p| p.to_string());
+    let mut args = vec!["update", id];
+    if let Some(t) = title                       { args.extend_from_slice(&["--title", t]); }
+    if let Some(ref p) = prio_str                { args.extend_from_slice(&["-p", p]); }
+    if let Some(s) = status                      { args.extend_from_slice(&["--status", s]); }
+    if let Some(t) = issue_type                  { args.extend_from_slice(&["--type", t]); }
+    if let Some(a) = assignee                    { args.extend_from_slice(&["--assignee", a]); }
+    if let Some(d) = description                 { args.extend_from_slice(&["--description", d]); }
+    if let Some(n) = notes                       { args.extend_from_slice(&["--notes", n]); }
+    run_bd(dir, &args).await.with_context(|| format!("bd update {} failed", id))?;
+    Ok(())
+}
+
+/// Claim a task (set status=in_progress + assignee=self).
+pub async fn claim_task(dir: &str, id: &str) -> Result<()> {
+    run_bd(dir, &["update", id, "--claim"])
+        .await
+        .with_context(|| format!("bd update --claim {} failed", id))?;
+    Ok(())
+}
+
+/// Close a task with an optional reason string.
+pub async fn close_task(dir: &str, id: &str, reason: Option<&str>) -> Result<()> {
+    let mut args = vec!["close", id];
+    if let Some(r) = reason { args.extend_from_slice(&["--reason", r]); }
+    run_bd(dir, &args).await.with_context(|| format!("bd close {} failed", id))?;
+    Ok(())
+}
+
+/// Reopen a closed task.
+pub async fn reopen_task(dir: &str, id: &str) -> Result<()> {
+    run_bd(dir, &["reopen", id])
+        .await
+        .with_context(|| format!("bd reopen {} failed", id))?;
+    Ok(())
+}
+
+// ── Stats ─────────────────────────────────────────────────────────────────────
+
+#[derive(serde::Serialize)]
+pub struct DbStats {
+    pub total:       u64,
+    pub open:        u64,
+    pub in_progress: u64,
+    pub blocked:     u64,
+    pub closed:      u64,
+    pub deferred:    u64,
+    pub ready:       u64,
+}
+
+/// Get aggregate task counts via bd status --json.
+pub async fn get_stats(dir: &str) -> Result<DbStats> {
+    let raw = run_bd(dir, &["status", "--json"]).await.context("bd status failed")?;
+    // bd status --json returns {"summary": {...}}
+    let v: serde_json::Value = serde_json::from_str(&raw).context("failed to parse bd status output")?;
+    let s = &v["summary"];
+    Ok(DbStats {
+        total:       s["total_issues"].as_u64().unwrap_or(0),
+        open:        s["open_issues"].as_u64().unwrap_or(0),
+        in_progress: s["in_progress_issues"].as_u64().unwrap_or(0),
+        blocked:     s["blocked_issues"].as_u64().unwrap_or(0),
+        closed:      s["closed_issues"].as_u64().unwrap_or(0),
+        deferred:    s["deferred_issues"].as_u64().unwrap_or(0),
+        ready:       s["ready_issues"].as_u64().unwrap_or(0),
+    })
+}
+
+/// Count tasks grouped by a field (status|priority|type|assignee).
+/// Returns a map of group_name → count.
+pub async fn count_by(dir: &str, group_by: &str) -> Result<serde_json::Value> {
+    let flag = match group_by {
+        "priority" => "--by-priority",
+        "type"     => "--by-type",
+        "assignee" => "--by-assignee",
+        "label"    => "--by-label",
+        _          => "--by-status",
+    };
+    let raw = run_bd(dir, &["count", flag, "--json"])
+        .await
+        .context("bd count failed")?;
+    // bd count returns {"total":N,"groups":[{"group":"x","count":N},...]}
+    // Convert to flat map for frontend convenience
+    let v: serde_json::Value = serde_json::from_str(&raw).context("failed to parse bd count output")?;
+    let mut map = serde_json::Map::new();
+    if let Some(groups) = v["groups"].as_array() {
+        for g in groups {
+            if let (Some(k), Some(c)) = (g["group"].as_str(), g["count"].as_u64()) {
+                map.insert(k.to_string(), serde_json::Value::Number(c.into()));
+            }
+        }
+    }
+    Ok(serde_json::Value::Object(map))
+}
+
+/// Get epic progress summary.
+/// Returns array of {id, title, total_children, closed_children, progress_pct}
+pub async fn epic_status(dir: &str) -> Result<serde_json::Value> {
+    let raw = run_bd(dir, &["epic", "status", "--json"])
+        .await
+        .context("bd epic status failed")?;
+    // bd epic status --json returns [{epic: {...}, total_children, closed_children}, ...]
+    let arr: Vec<serde_json::Value> = serde_json::from_str(&raw)
+        .context("failed to parse bd epic status output")?;
+    let result: Vec<serde_json::Value> = arr.into_iter().map(|e| {
+        let total  = e["total_children"].as_u64().unwrap_or(0);
+        let closed = e["closed_children"].as_u64().unwrap_or(0);
+        let pct    = if total > 0 { closed as f64 / total as f64 * 100.0 } else { 0.0 };
+        serde_json::json!({
+            "id":              e["epic"]["id"],
+            "title":           e["epic"]["title"],
+            "status":          e["epic"]["status"],
+            "total_children":  total,
+            "closed_children": closed,
+            "progress_pct":    pct,
+        })
+    }).collect();
+    Ok(serde_json::Value::Array(result))
+}

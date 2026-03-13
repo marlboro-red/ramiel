@@ -151,6 +151,7 @@ const TaskDetailView = (() => {
                 <span class="detail-id">${escapeHtml(task.id)}</span>
                 ${statusPillHtml(task.status)}
                 ${priorityHtml(task.priority)}
+                <a href="#/graph/${encodeURIComponent(task.id)}" style="font-size:var(--font-size-sm);color:var(--nerv-dim-green);text-decoration:none;margin-left:.5rem">⬡ Graph</a>
               </div>
               <div class="detail-title">${escapeHtml(task.title)}</div>
             </div>
