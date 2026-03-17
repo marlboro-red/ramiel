@@ -1,6 +1,7 @@
 mod app;
 mod beads;
 mod config;
+mod impact;
 mod models;
 mod ui;
 
