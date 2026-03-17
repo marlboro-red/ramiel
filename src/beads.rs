@@ -509,6 +509,25 @@ impl BeadsClient {
         Ok(())
     }
 
+    // ── Analysis ─────────────────────────────────────────────────────────────
+
+    /// Compute bottleneck ranking for all tasks.
+    ///
+    /// Fetches all task details, builds the dependency graph, and runs
+    /// bottleneck detection. Returns tasks ranked by impact score descending.
+    pub async fn bottlenecks(&self) -> Result<Vec<crate::impact::BottleneckEntry>> {
+        let all_tasks = self.list_all().await?;
+        let mut details = Vec::with_capacity(all_tasks.len());
+        for task in &all_tasks {
+            match self.get_detail(&task.id).await {
+                Ok(detail) => details.push(detail),
+                Err(_) => continue,
+            }
+        }
+        let (tasks, blocks_graph) = crate::impact::build_graph(&details);
+        Ok(crate::impact::detect_bottlenecks(&tasks, &blocks_graph))
+    }
+
     // ── User ──────────────────────────────────────────────────────────────────
 
     /// Return the current user identity (bd config → git config fallback).
@@ -616,4 +635,8 @@ pub async fn create_task(
         assignee: None,
     };
     BeadsClient::current_dir()?.create_task(&params).await
+}
+
+pub async fn bottlenecks() -> Result<Vec<crate::impact::BottleneckEntry>> {
+    BeadsClient::current_dir()?.bottlenecks().await
 }
