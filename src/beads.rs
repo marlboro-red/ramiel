@@ -6,9 +6,9 @@ use tokio::process::Command;
 
 use crate::critical_path::{self, Bottleneck, DepGraph, TaskNode};
 use crate::models::{
-    CloseResult, Comment, CreateParams, DbStats, Direction, EpicStatus, HistoryEntry, ListFilters,
-    RankedTask, StaleSeverity, StaleTask, Task, TaskDetail, TriageAction, TriageSuggestion,
-    UpdateParams,
+    CloseResult, Comment, CreateParams, DailySnapshot, DbStats, Direction, EpicStatus,
+    HistoryEntry, LeadTimeSample, ListFilters, RankedTask, StaleSeverity, StaleTask, Task,
+    TaskDetail, TriageAction, TriageSuggestion, UpdateParams, VelocityData,
 };
 
 // ── BeadsClient ───────────────────────────────────────────────────────────────
@@ -511,6 +511,102 @@ impl BeadsClient {
         Ok(())
     }
 
+    // ── History ──────────────────────────────────────────────────────────
+
+    /// Fetch version history for a single issue.
+    pub async fn get_history(&self, id: &str) -> Result<Vec<HistoryEntry>> {
+        let raw = self
+            .run_bd(&["history", id, "--json"])
+            .await
+            .with_context(|| format!("bd history {} failed", id))?;
+        serde_json::from_str(&raw).context("failed to parse bd history output as JSON")
+    }
+
+    // ── Velocity data harvesting ─────────────────────────────────────────
+
+    /// Harvest time-series data from `bd history` across all issues.
+    ///
+    /// Builds daily snapshots (open/closed/in_progress counts per day),
+    /// lead time samples for closed issues, and current aggregate stats.
+    pub async fn harvest_velocity_data(&self) -> Result<VelocityData> {
+        use chrono::{NaiveDate, Utc};
+
+        let all_tasks = self.list_all().await?;
+        let current_stats = self.stats().await?;
+
+        // (date, issue_id, new_status) — one entry per status transition
+        let mut transitions: Vec<(NaiveDate, String, String)> = Vec::new();
+        let mut lead_times: Vec<LeadTimeSample> = Vec::new();
+        let mut earliest_date: Option<NaiveDate> = None;
+
+        for task in &all_tasks {
+            let history = match self.get_history(&task.id).await {
+                Ok(h) if !h.is_empty() => h,
+                _ => {
+                    // No history available — seed from the task's current state
+                    if let Some(ref ca) = task.created_at {
+                        if let Some(d) = parse_iso_date(ca) {
+                            transitions.push((d, task.id.clone(), task.status.clone()));
+                            if earliest_date.map_or(true, |e| d < e) {
+                                earliest_date = Some(d);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            // Sort chronologically (bd returns newest-first)
+            let mut entries = history;
+            entries.sort_by(|a, b| a.commit_date.cmp(&b.commit_date));
+
+            // Walk entries, recording only actual status transitions
+            let mut prev_status: Option<String> = None;
+            let mut closed_at_str: Option<String> = None;
+
+            for entry in &entries {
+                let status = entry.issue.status.clone().unwrap_or_default();
+
+                if let Some(ref ca) = entry.issue.closed_at {
+                    closed_at_str = Some(ca.clone());
+                }
+
+                if prev_status.as_ref() != Some(&status) {
+                    if let Some(d) = parse_iso_date(&entry.commit_date) {
+                        transitions.push((d, task.id.clone(), status.clone()));
+                        if earliest_date.map_or(true, |e| d < e) {
+                            earliest_date = Some(d);
+                        }
+                    }
+                    prev_status = Some(status);
+                }
+            }
+
+            // Compute lead time for closed issues
+            if task.status == "closed" {
+                if let Some(hours) =
+                    compute_lead_time_hours(task.created_at.as_deref(), closed_at_str.as_deref())
+                {
+                    lead_times.push(LeadTimeSample {
+                        issue_id: task.id.clone(),
+                        created_at: task.created_at.clone().unwrap_or_default(),
+                        closed_at: closed_at_str.unwrap_or_default(),
+                        lead_time_hours: hours,
+                    });
+                }
+            }
+        }
+
+        let today = Utc::now().date_naive();
+        let snapshots = build_daily_snapshots(&mut transitions, earliest_date, today);
+
+        Ok(VelocityData {
+            snapshots,
+            lead_times,
+            current_stats,
+        })
+    }
+
     // ── User ──────────────────────────────────────────────────────────────────
 
     /// Return the current user identity (bd config → git config fallback).
@@ -783,11 +879,11 @@ pub async fn add_comment(id: &str, body: &str) -> Result<()> {
 }
 
 pub async fn get_history(id: &str) -> Result<Vec<HistoryEntry>> {
-    let raw = BeadsClient::current_dir()?
-        .run_bd(&["history", id, "--json"])
-        .await
-        .with_context(|| format!("bd history {} failed", id))?;
-    serde_json::from_str(&raw).context("failed to parse bd history output as JSON")
+    BeadsClient::current_dir()?.get_history(id).await
+}
+
+pub async fn harvest_velocity_data() -> Result<VelocityData> {
+    BeadsClient::current_dir()?.harvest_velocity_data().await
 }
 
 pub async fn get_detail(id: &str) -> Result<TaskDetail> {
