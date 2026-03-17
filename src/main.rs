@@ -5,6 +5,7 @@ mod critical_path;
 mod impact;
 mod models;
 mod ui;
+mod velocity;
 
 use std::io;
 use std::time::Duration;
