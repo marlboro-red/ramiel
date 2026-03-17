@@ -180,6 +180,84 @@ pub struct RankedTask {
     pub on_critical_path: bool,
 }
 
+/// Staleness severity classification.
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StaleSeverity {
+    Warning,
+    Stale,
+    Abandoned,
+}
+
+impl StaleSeverity {
+    pub fn from_days(days: u32) -> Self {
+        if days >= 30 {
+            Self::Abandoned
+        } else if days >= 14 {
+            Self::Stale
+        } else {
+            Self::Warning
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Stale => "stale",
+            Self::Abandoned => "abandoned",
+        }
+    }
+}
+
+/// A task enriched with staleness information.
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct StaleTask {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: Option<i64>,
+    pub issue_type: Option<String>,
+    pub owner: Option<String>,
+    pub staleness_days: u32,
+    pub last_activity_date: String,
+    pub severity: StaleSeverity,
+}
+
+/// Recommended triage action for a stale task.
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TriageAction {
+    Close,
+    Defer,
+    Reassign,
+}
+
+impl TriageAction {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::Defer => "defer",
+            Self::Reassign => "reassign",
+        }
+    }
+}
+
+/// An actionable triage suggestion for a stale or neglected task.
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct TriageSuggestion {
+    pub task_id: String,
+    pub title: String,
+    pub action: TriageAction,
+    pub reason: String,
+    pub staleness_days: u32,
+    pub last_activity_date: String,
+    pub severity: StaleSeverity,
+}
+
 /// Direction for dependency traversal
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

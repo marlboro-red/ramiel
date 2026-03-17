@@ -7,7 +7,8 @@ use tokio::process::Command;
 use crate::critical_path::{self, Bottleneck, DepGraph, TaskNode};
 use crate::models::{
     CloseResult, Comment, CreateParams, DbStats, Direction, EpicStatus, HistoryEntry, ListFilters,
-    RankedTask, Task, TaskDetail, UpdateParams,
+    RankedTask, StaleSeverity, StaleTask, Task, TaskDetail, TriageAction, TriageSuggestion,
+    UpdateParams,
 };
 
 // ── BeadsClient ───────────────────────────────────────────────────────────────
@@ -521,6 +522,135 @@ impl BeadsClient {
             }
         }
         self.run_git(&["config", "user.email"]).await
+    }
+
+    // ── Stale Issue Detection ─────────────────────────────────────────────────
+
+    /// Return issues not updated within `threshold_days`, classified by severity.
+    ///
+    /// Wraps `bd stale --days <threshold> --json` and enriches each result with
+    /// a severity classification: warning (>7d), stale (>14d), abandoned (>30d).
+    pub async fn list_stale(&self, threshold_days: u32) -> Result<Vec<StaleTask>> {
+        let days_str = threshold_days.to_string();
+        let raw = self
+            .run_bd(&["stale", "--days", &days_str, "--limit", "0", "--json"])
+            .await
+            .context("bd stale failed")?;
+
+        let tasks: Vec<Task> =
+            serde_json::from_str(&raw).context("failed to parse bd stale output")?;
+
+        let now = chrono::Utc::now();
+
+        let stale_tasks = tasks
+            .into_iter()
+            .map(|t| {
+                let last_activity = t.updated_at.as_deref().unwrap_or("");
+                let staleness_days = chrono::DateTime::parse_from_rfc3339(last_activity)
+                    .map(|dt| (now - dt.with_timezone(&chrono::Utc)).num_days().max(0) as u32)
+                    .unwrap_or(threshold_days);
+
+                let severity = StaleSeverity::from_days(staleness_days);
+
+                StaleTask {
+                    id: t.id,
+                    title: t.title,
+                    status: t.status,
+                    priority: t.priority,
+                    issue_type: t.issue_type,
+                    owner: t.owner,
+                    staleness_days,
+                    last_activity_date: last_activity.to_string(),
+                    severity,
+                }
+            })
+            .collect();
+
+        Ok(stale_tasks)
+    }
+
+    /// Generate actionable triage suggestions for stale/neglected tasks.
+    ///
+    /// Rules:
+    /// - **Close**: blocked tasks with no path forward (blocked + abandoned)
+    /// - **Defer**: low priority (≥3) tasks untouched for >14 days
+    /// - **Reassign**: in-progress tasks where the owner has been inactive (>30 days)
+    pub async fn get_triage_suggestions(&self) -> Result<Vec<TriageSuggestion>> {
+        // Fetch all stale tasks with a 7-day threshold (captures warning and above)
+        let stale = self.list_stale(7).await?;
+        let mut suggestions = Vec::new();
+
+        for task in &stale {
+            let action_and_reason = match task.status.as_str() {
+                "blocked" if task.severity == StaleSeverity::Abandoned => {
+                    Some((
+                        TriageAction::Close,
+                        "Blocked for 30+ days with no progress — likely no path forward".into(),
+                    ))
+                }
+                "blocked" if task.severity == StaleSeverity::Stale => {
+                    Some((
+                        TriageAction::Close,
+                        "Blocked for 14+ days — consider closing or removing blocker".into(),
+                    ))
+                }
+                "open" if task.priority.unwrap_or(0) >= 3 && task.staleness_days >= 14 => {
+                    Some((
+                        TriageAction::Defer,
+                        format!(
+                            "Low priority (P{}) and untouched for {} days",
+                            task.priority.unwrap_or(0),
+                            task.staleness_days
+                        ),
+                    ))
+                }
+                "in_progress" if task.staleness_days >= 30 => {
+                    Some((
+                        TriageAction::Reassign,
+                        format!(
+                            "In progress but no activity for {} days — owner may be inactive",
+                            task.staleness_days
+                        ),
+                    ))
+                }
+                "in_progress" if task.staleness_days >= 14 => {
+                    Some((
+                        TriageAction::Reassign,
+                        format!(
+                            "In progress with no updates for {} days — may need reassignment",
+                            task.staleness_days
+                        ),
+                    ))
+                }
+                "open" if task.staleness_days >= 30 => {
+                    Some((
+                        TriageAction::Close,
+                        format!(
+                            "Open and untouched for {} days — may no longer be relevant",
+                            task.staleness_days
+                        ),
+                    ))
+                }
+                _ => None,
+            };
+
+            if let Some((action, reason)) = action_and_reason {
+                suggestions.push(TriageSuggestion {
+                    task_id: task.id.clone(),
+                    title: task.title.clone(),
+                    action,
+                    reason,
+                    staleness_days: task.staleness_days,
+                    last_activity_date: task.last_activity_date.clone(),
+                    severity: task.severity.clone(),
+                });
+            }
+        }
+
+        // Sort by staleness_days descending (most urgent first)
+        suggestions.sort_by(|a, b| b.staleness_days.cmp(&a.staleness_days));
+
+        Ok(suggestions)
     }
 
     // ── Critical Path Engine ─────────────────────────────────────────────────
