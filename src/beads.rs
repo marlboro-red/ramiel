@@ -1,12 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use tokio::process::Command;
 
+use crate::critical_path::{self, Bottleneck, DepGraph, TaskNode};
 use crate::models::{
     CloseResult, Comment, CreateParams, DbStats, Direction, EpicStatus, HistoryEntry, ListFilters,
-    Task, TaskDetail, UpdateParams,
+    RankedTask, Task, TaskDetail, UpdateParams,
 };
 
 // ── BeadsClient ───────────────────────────────────────────────────────────────
@@ -521,6 +522,89 @@ impl BeadsClient {
         }
         self.run_git(&["config", "user.email"]).await
     }
+
+    // ── Critical Path Engine ─────────────────────────────────────────────────
+
+    /// Build the full dependency graph from all tasks + DOT blocking edges.
+    pub async fn build_dep_graph(&self) -> Result<DepGraph> {
+        let tasks = self.list_all().await?;
+        let dot = self.graph_dot(None).await.unwrap_or_default();
+
+        let mut graph = DepGraph::new();
+
+        for task in &tasks {
+            graph.add_node(TaskNode {
+                id: task.id.clone(),
+                title: task.title.clone(),
+                status: task.status.clone(),
+                priority: task.priority,
+            });
+        }
+
+        for (blocker, blocked) in critical_path::parse_blocking_edges_from_dot(&dot) {
+            graph.add_blocking_edge(&blocker, &blocked);
+        }
+
+        Ok(graph)
+    }
+
+    /// Compute impact scores and critical path in one pass (shared graph build).
+    pub async fn compute_impact_data(
+        &self,
+    ) -> Result<(HashMap<String, f64>, HashSet<String>)> {
+        let graph = self.build_dep_graph().await?;
+        let scores = critical_path::compute_impact_scores(&graph);
+        let (_, cp_set) = critical_path::compute_critical_path(&graph);
+
+        let score_map: HashMap<String, f64> =
+            scores.into_iter().map(|(id, s)| (id, s.score)).collect();
+
+        Ok((score_map, cp_set))
+    }
+
+    /// Get ready tasks ranked by impact score descending.
+    pub async fn list_ready_ranked(&self) -> Result<Vec<RankedTask>> {
+        let graph = self.build_dep_graph().await?;
+        let scores = critical_path::compute_impact_scores(&graph);
+        let (_, cp_set) = critical_path::compute_critical_path(&graph);
+        let ready = self.list_ready().await?;
+
+        let mut ranked: Vec<RankedTask> = ready
+            .into_iter()
+            .map(|t| {
+                let score = scores.get(&t.id).map(|s| s.score).unwrap_or(0.0);
+                RankedTask {
+                    id: t.id.clone(),
+                    title: t.title,
+                    status: t.status,
+                    priority: t.priority,
+                    impact_score: score,
+                    on_critical_path: cp_set.contains(&t.id),
+                }
+            })
+            .collect();
+
+        ranked.sort_by(|a, b| {
+            b.impact_score
+                .partial_cmp(&a.impact_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        Ok(ranked)
+    }
+
+    /// Get top bottleneck tasks ranked by impact score.
+    pub async fn get_bottlenecks(&self) -> Result<Vec<Bottleneck>> {
+        let graph = self.build_dep_graph().await?;
+        let scores = critical_path::compute_impact_scores(&graph);
+        Ok(critical_path::compute_bottlenecks(&graph, &scores, 10))
+    }
+
+    /// Get the critical path chain (ordered task IDs).
+    pub async fn get_critical_path(&self) -> Result<Vec<String>> {
+        let graph = self.build_dep_graph().await?;
+        let (path, _) = critical_path::compute_critical_path(&graph);
+        Ok(path)
+    }
 }
 
 // ── Free-function shims for TUI backward compatibility ────────────────────────
@@ -616,4 +700,9 @@ pub async fn create_task(
         assignee: None,
     };
     BeadsClient::current_dir()?.create_task(&params).await
+}
+
+/// Compute impact scores + critical path set for TUI.
+pub async fn compute_impact_data() -> Result<(HashMap<String, f64>, HashSet<String>)> {
+    BeadsClient::current_dir()?.compute_impact_data().await
 }
