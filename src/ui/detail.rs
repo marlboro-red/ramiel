@@ -7,6 +7,7 @@ use ratatui::{
 };
 
 use crate::app::{App, Focus};
+use crate::models::StaleSeverity;
 use super::theme::*;
 
 fn label_color(label: &str) -> Color {
@@ -141,6 +142,34 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 pill_spans.push(Span::raw(" "));
             }
             lines.push(Line::from(pill_spans));
+        }
+    }
+
+    // Triage nudge bar for stale tasks (ramiel-pjd.2)
+    if app.show_triage_nudge {
+        if let Some(stale) = app.stale_info(&task.id) {
+            let severity_color = match stale.severity {
+                StaleSeverity::Warning => NERV_STEEL,
+                StaleSeverity::Stale => NERV_SOFT_AMBER,
+                StaleSeverity::Abandoned => NERV_SOFT_RED,
+            };
+            lines.push(Line::raw(""));
+            lines.push(Line::from(vec![
+                Span::styled("  ", default_style()),
+                Span::styled(
+                    format!("Stale {}d", stale.staleness_days),
+                    default_style().fg(severity_color).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" — ", steel_style()),
+                Span::styled("[c]", content_style().add_modifier(Modifier::BOLD)),
+                Span::styled("lose ", steel_style()),
+                Span::styled("[d]", content_style().add_modifier(Modifier::BOLD)),
+                Span::styled("efer ", steel_style()),
+                Span::styled("[r]", content_style().add_modifier(Modifier::BOLD)),
+                Span::styled("eassign ", steel_style()),
+                Span::styled("[esc]", dim_style()),
+                Span::styled("dismiss", dim_style()),
+            ]));
         }
     }
 

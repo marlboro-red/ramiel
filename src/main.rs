@@ -462,6 +462,55 @@ async fn main() -> Result<()> {
                         }
                         _ => {}
                     }
+                } else if app.show_triage_nudge {
+                    // Triage nudge overlay keys (ramiel-pjd.2)
+                    match key.code {
+                        KeyCode::Char('c') => {
+                            // Close the stale task
+                            app.show_triage_nudge = false;
+                            app.initiate_action(PendingAction::Close);
+                        }
+                        KeyCode::Char('d') => {
+                            // Defer: update status to deferred
+                            if let Some(task) = app.selected_task() {
+                                let id = task.id.clone();
+                                let tx = app.tx.clone();
+                                app.show_triage_nudge = false;
+                                tokio::spawn(async move {
+                                    let params = crate::models::UpdateParams {
+                                        status: Some("deferred".to_string()),
+                                        ..Default::default()
+                                    };
+                                    match crate::beads::update_task(&id, &params).await {
+                                        Ok(_) => {
+                                            let _ = tx.send(AppEvent::ActionCompleted(
+                                                format!("✓ Deferred {}", id), true,
+                                            )).await;
+                                        }
+                                        Err(e) => {
+                                            let _ = tx.send(AppEvent::ActionCompleted(
+                                                format!("✗ {}", e), false,
+                                            )).await;
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        KeyCode::Char('r') => {
+                            // Reassign: open edit modal to change assignee
+                            app.show_triage_nudge = false;
+                            if app.detail.is_some() {
+                                app.open_edit_modal();
+                            }
+                        }
+                        KeyCode::Esc => {
+                            app.dismiss_triage_nudge();
+                        }
+                        _ => {
+                            // Any other key dismisses nudge and falls through
+                            app.dismiss_triage_nudge();
+                        }
+                    }
                 } else {
                     // Normal browsing mode
                     match key.code {
