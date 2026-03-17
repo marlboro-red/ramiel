@@ -936,18 +936,22 @@ pub async fn compute_impact_data() -> Result<(HashMap<String, f64>, HashSet<Stri
     BeadsClient::current_dir()?.compute_impact_data().await
 }
 
+#[allow(dead_code)]
 pub async fn list_ready_ranked() -> Result<Vec<RankedTask>> {
     BeadsClient::current_dir()?.list_ready_ranked().await
 }
 
+#[allow(dead_code)]
 pub async fn get_bottlenecks() -> Result<Vec<Bottleneck>> {
     BeadsClient::current_dir()?.get_bottlenecks().await
 }
 
+#[allow(dead_code)]
 pub async fn get_critical_path() -> Result<Vec<String>> {
     BeadsClient::current_dir()?.get_critical_path().await
 }
 
+#[allow(dead_code)]
 pub async fn get_epic_status() -> Result<Vec<EpicStatus>> {
     BeadsClient::current_dir()?.epic_status().await
 }

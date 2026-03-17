@@ -1202,6 +1202,7 @@ impl App {
     }
 
     /// Get triage suggestion for a task, if any.
+    #[allow(dead_code)]
     pub fn triage_suggestion(&self, task_id: &str) -> Option<&TriageSuggestion> {
         self.triage_suggestions.get(task_id)
     }

@@ -249,6 +249,7 @@ impl StaleSeverity {
         }
     }
 
+    #[allow(dead_code)]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Warning => "warning",
@@ -284,6 +285,7 @@ pub enum TriageAction {
 }
 
 impl TriageAction {
+    #[allow(dead_code)]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Close => "close",
