@@ -4,7 +4,10 @@ use tokio::sync::mpsc;
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Comment, HistoryEntry, StaleTask, Task, TaskDetail, TimelineEntry, TriageSuggestion};
+use crate::models::{
+    Comment, EpicStatus, HistoryEntry, StaleTask, Task, TaskDetail, TimelineEntry,
+    TriageSuggestion, VelocityData, VelocityMetrics,
+};
 
 pub const ISSUE_TYPES: &[&str] = &["task", "bug", "feature", "chore", "epic", "decision"];
 pub const PRIORITIES: &[&str] = &["P0", "P1", "P2", "P3", "P4"];
@@ -30,6 +33,7 @@ pub enum ViewMode {
     Graph,
     Comments,
     Timeline,
+    Velocity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)]
@@ -693,6 +697,8 @@ pub enum AppEvent {
     ImpactDataLoaded(HashMap<String, f64>, HashSet<String>),
     // ramiel-pjd.2: stale issue detection
     StaleDataLoaded(Vec<StaleTask>, Vec<TriageSuggestion>),
+    // ramiel-kph: velocity analytics
+    VelocityLoaded(Box<VelocityData>, VelocityMetrics, Vec<EpicStatus>),
 }
 
 #[derive(Debug, Clone)]
@@ -792,6 +798,12 @@ pub struct App {
     pub triage_suggestions: HashMap<String, TriageSuggestion>,
     pub show_triage_nudge: bool,
 
+    // Velocity analytics (ramiel-kph)
+    pub velocity_data: Option<Box<VelocityData>>,
+    pub velocity_metrics: Option<VelocityMetrics>,
+    pub velocity_epics: Vec<EpicStatus>,
+    pub velocity_loading: bool,
+
     // Channels
     pub tx: mpsc::Sender<AppEvent>,
     pub rx: mpsc::Receiver<AppEvent>,
@@ -848,6 +860,10 @@ impl App {
             stale_tasks: HashMap::new(),
             triage_suggestions: HashMap::new(),
             show_triage_nudge: false,
+            velocity_data: None,
+            velocity_metrics: None,
+            velocity_epics: Vec::new(),
+            velocity_loading: false,
             tx,
             rx,
         }
@@ -1228,7 +1244,7 @@ impl App {
         self.view_mode = match self.view_mode {
             ViewMode::Detail => ViewMode::Graph,
             ViewMode::Graph => ViewMode::Detail,
-            ViewMode::Comments | ViewMode::Timeline => ViewMode::Detail,
+            ViewMode::Comments | ViewMode::Timeline | ViewMode::Velocity => ViewMode::Detail,
         };
         self.detail_scroll = 0;
     }
@@ -1249,6 +1265,42 @@ impl App {
                 _ => {}
             }
         }
+    }
+
+    // --- Velocity analytics (ramiel-kph) ---
+
+    /// Toggle into/out of velocity view.
+    pub fn toggle_velocity(&mut self) {
+        if self.view_mode == ViewMode::Velocity {
+            self.view_mode = ViewMode::Detail;
+        } else {
+            self.view_mode = ViewMode::Velocity;
+            self.fetch_velocity();
+        }
+        self.detail_scroll = 0;
+    }
+
+    /// Fetch velocity data asynchronously.
+    pub fn fetch_velocity(&mut self) {
+        if self.velocity_data.is_some() && !self.velocity_loading {
+            return; // already cached
+        }
+        self.velocity_loading = true;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            match crate::beads::harvest_velocity_data().await {
+                Ok(data) => {
+                    let metrics = crate::beads::compute_velocity_metrics(&data);
+                    let epics = data.epic_progress.clone();
+                    let _ = tx
+                        .send(AppEvent::VelocityLoaded(Box::new(data), metrics, epics))
+                        .await;
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::Error(e.to_string())).await;
+                }
+            }
+        });
     }
 
     // --- Filter presets (bdview-cb9) ---
@@ -1873,6 +1925,14 @@ impl App {
                 let _ = tx.send(AppEvent::StaleDataLoaded(stale, suggestions)).await;
             });
         }
+
+        // Invalidate velocity cache so it re-fetches on next view
+        self.velocity_data = None;
+        self.velocity_metrics = None;
+        self.velocity_epics.clear();
+        if self.view_mode == ViewMode::Velocity {
+            self.fetch_velocity();
+        }
     }
 
     pub fn fetch_detail(&mut self, id: String) {
@@ -2308,6 +2368,12 @@ impl App {
                     f.submitting = false;
                     f.error = Some(msg);
                 }
+            }
+            AppEvent::VelocityLoaded(data, metrics, epics) => {
+                self.velocity_data = Some(data);
+                self.velocity_metrics = Some(metrics);
+                self.velocity_epics = epics;
+                self.velocity_loading = false;
             }
         }
     }

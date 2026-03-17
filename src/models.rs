@@ -95,6 +95,24 @@ pub struct TimelineEntry {
     pub body: Option<String>, // comment body only
 }
 
+/// Computed velocity metrics for display
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub struct VelocityMetrics {
+    /// Closed issues per week for each of the last 8 weeks
+    pub weekly_throughput: Vec<u64>,
+    /// Net backlog change per week (created - closed), last 8 weeks
+    pub weekly_backlog_delta: Vec<i64>,
+    /// Average lead time in hours (last 4 weeks)
+    pub avg_lead_time_hours: f64,
+    /// P90 lead time in hours (last 4 weeks)
+    pub p90_lead_time_hours: f64,
+    /// Is throughput trending up compared to prior 4 weeks?
+    pub throughput_trending_up: bool,
+    /// Is backlog growing (net positive)?
+    pub backlog_growing: bool,
+}
+
 /// Stats from `bd status --json`
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
