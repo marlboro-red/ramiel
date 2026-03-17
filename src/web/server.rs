@@ -88,8 +88,9 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         .route("/tasks/ranked", get(get_tasks_ranked))
         .route("/bottlenecks", get(get_bottlenecks))
         .route("/critical-path", get(get_critical_path))
-        // Stale issues (ramiel-6az)
+        // Stale issues & triage (ramiel-pjd.3)
         .route("/tasks/stale", get(get_tasks_stale))
+        .route("/triage", get(get_triage))
         // Velocity analytics (ramiel-26d)
         .route("/velocity", get(get_velocity))
         .route("/velocity/history", get(get_velocity_history))
@@ -648,21 +649,31 @@ async fn get_critical_path(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-// ── Stale issues handler (ramiel-6az) ────────────────────────────────────────
+// ── Stale issues & triage handlers (ramiel-pjd.3) ────────────────────────────
 
 #[derive(Deserialize)]
 pub struct StaleQuery {
     pub days: Option<u64>,
 }
 
-/// GET /api/tasks/stale?days=7 — tasks not updated within N days (default 7)
+/// GET /api/tasks/stale?days=14 — stale tasks with severity classification (default 14 days)
 async fn get_tasks_stale(
     State(state): State<AppState>,
     Query(params): Query<StaleQuery>,
 ) -> impl IntoResponse {
-    let days = params.days.unwrap_or(7);
-    match bd::list_stale(state.dir.as_str(), days).await {
+    let days = params.days.unwrap_or(14);
+    match bd::list_stale_enriched(state.dir.as_str(), days).await {
         Ok(tasks) => (StatusCode::OK, Json(serde_json::to_value(tasks).unwrap())).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/triage — actionable triage suggestions for stale tasks
+async fn get_triage(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::get_triage_suggestions(state.dir.as_str()).await {
+        Ok(suggestions) => {
+            (StatusCode::OK, Json(serde_json::to_value(suggestions).unwrap())).into_response()
+        }
         Err(e) => internal_error(e).into_response(),
     }
 }

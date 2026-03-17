@@ -701,30 +701,96 @@ pub async fn epic_status(dir: &str) -> Result<serde_json::Value> {
 
 // ── Stale issues ──────────────────────────────────────────────────────────────
 
-/// List stale issues: open/in_progress tasks not updated within `days` days.
-pub async fn list_stale(dir: &str, days: u64) -> Result<Vec<Task>> {
+use ramiel::models::{StaleSeverity, StaleTask, TriageAction, TriageSuggestion};
+
+/// List stale issues enriched with severity classification.
+pub async fn list_stale_enriched(dir: &str, days: u64) -> Result<Vec<StaleTask>> {
     let tasks = list_tasks(dir, None, None).await?;
-    let cutoff = chrono::Utc::now() - chrono::Duration::days(days as i64);
-    let stale: Vec<Task> = tasks
+    let now = chrono::Utc::now();
+    let cutoff = now - chrono::Duration::days(days as i64);
+
+    let stale: Vec<StaleTask> = tasks
         .into_iter()
-        .filter(|t| {
-            // Only consider active tasks (not closed/deferred)
-            matches!(t.status.as_str(), "open" | "in_progress" | "blocked")
-        })
-        .filter(|t| {
-            // Check updated_at, fall back to created_at
-            let ts = t.updated_at.as_deref().or(t.created_at.as_deref());
-            match ts {
-                Some(s) => {
-                    chrono::DateTime::parse_from_rfc3339(s)
-                        .map(|dt| dt < cutoff)
-                        .unwrap_or(false)
-                }
-                None => false,
+        .filter(|t| matches!(t.status.as_str(), "open" | "in_progress" | "blocked"))
+        .filter_map(|t| {
+            let ts = t.updated_at.as_deref().or(t.created_at.as_deref())?;
+            let dt = chrono::DateTime::parse_from_rfc3339(ts).ok()?;
+            if dt >= cutoff {
+                return None;
             }
+            let staleness_days = (now - dt.with_timezone(&chrono::Utc)).num_days().max(0) as u32;
+            let severity = StaleSeverity::from_days(staleness_days);
+            Some(StaleTask {
+                id: t.id,
+                title: t.title,
+                status: t.status,
+                priority: t.priority,
+                issue_type: t.issue_type,
+                owner: t.owner,
+                staleness_days,
+                last_activity_date: ts.to_string(),
+                severity,
+            })
         })
         .collect();
     Ok(stale)
+}
+
+/// Generate triage suggestions for stale/neglected tasks.
+pub async fn get_triage_suggestions(dir: &str) -> Result<Vec<TriageSuggestion>> {
+    let stale = list_stale_enriched(dir, 7).await?;
+    let mut suggestions = Vec::new();
+
+    for task in &stale {
+        let action_and_reason = match task.status.as_str() {
+            "blocked" if task.severity == StaleSeverity::Abandoned => Some((
+                TriageAction::Close,
+                "Blocked for 30+ days with no progress".to_string(),
+            )),
+            "blocked" if task.severity == StaleSeverity::Stale => Some((
+                TriageAction::Close,
+                "Blocked for 14+ days — consider closing or removing blocker".to_string(),
+            )),
+            "open" if task.priority.unwrap_or(0) >= 3 && task.staleness_days >= 14 => Some((
+                TriageAction::Defer,
+                format!(
+                    "Low priority (P{}) and untouched for {} days",
+                    task.priority.unwrap_or(0),
+                    task.staleness_days
+                ),
+            )),
+            "in_progress" if task.staleness_days >= 14 => Some((
+                TriageAction::Reassign,
+                format!(
+                    "In progress with no updates for {} days",
+                    task.staleness_days
+                ),
+            )),
+            "open" if task.staleness_days >= 30 => Some((
+                TriageAction::Close,
+                format!(
+                    "Open and untouched for {} days — may no longer be relevant",
+                    task.staleness_days
+                ),
+            )),
+            _ => None,
+        };
+
+        if let Some((action, reason)) = action_and_reason {
+            suggestions.push(TriageSuggestion {
+                task_id: task.id.clone(),
+                title: task.title.clone(),
+                action,
+                reason,
+                staleness_days: task.staleness_days,
+                last_activity_date: task.last_activity_date.clone(),
+                severity: task.severity.clone(),
+            });
+        }
+    }
+
+    suggestions.sort_by(|a, b| b.staleness_days.cmp(&a.staleness_days));
+    Ok(suggestions)
 }
 
 // ── Critical Path Engine ─────────────────────────────────────────────────────

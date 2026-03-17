@@ -167,31 +167,55 @@ const DashboardView = (() => {
         `;
     }
 
-    function staleDays(iso) {
-        if (!iso) return 0;
-        return Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+    const SEVERITY_COLORS = {
+        warning:   'var(--nerv-amber)',
+        stale:     'var(--nerv-red)',
+        abandoned: '#FF2020',
+    };
+    const SEVERITY_LABELS = {
+        warning:   'WARN',
+        stale:     'STALE',
+        abandoned: 'ABANDONED',
+    };
+    const TRIAGE_ACTION_STYLES = {
+        close:    { border: 'var(--nerv-red)',       color: 'var(--nerv-red)',       label: 'CLOSE' },
+        defer:    { border: 'var(--nerv-amber)',     color: 'var(--nerv-amber)',     label: 'DEFER' },
+        reassign: { border: 'var(--nerv-dim-green)', color: 'var(--nerv-dim-green)', label: 'REASSIGN' },
+    };
+
+    function severityBadge(severity) {
+        const color = SEVERITY_COLORS[severity] || 'var(--nerv-dim-green)';
+        const label = SEVERITY_LABELS[severity] || severity;
+        return `<span style="font-size:10px;padding:1px 4px;border:1px solid ${color};color:${color};font-family:inherit">${label}</span>`;
     }
 
     function renderStale(tasks) {
         if (!Array.isArray(tasks) || tasks.length === 0) return '';
-        // Sort by staleness (oldest first)
-        const sorted = [...tasks].sort((a, b) => {
-            const da = new Date(a.updated_at || a.created_at || 0);
-            const db = new Date(b.updated_at || b.created_at || 0);
-            return da - db;
-        });
+        // Sort by staleness_days descending (most stale first)
+        const sorted = [...tasks].sort((a, b) => (b.staleness_days || 0) - (a.staleness_days || 0));
+
+        // Count by severity
+        const counts = { warning: 0, stale: 0, abandoned: 0 };
+        sorted.forEach(t => { if (t.severity && counts[t.severity] !== undefined) counts[t.severity]++; });
+        const countParts = Object.entries(counts)
+            .filter(([,v]) => v > 0)
+            .map(([k,v]) => `<span style="color:${SEVERITY_COLORS[k]}">${v} ${k}</span>`)
+            .join(' · ');
 
         const rows = sorted.map(t => {
-            const days = staleDays(t.updated_at || t.created_at);
+            const days = t.staleness_days || 0;
+            const severity = t.severity || 'warning';
+            const borderColor = SEVERITY_COLORS[severity] || 'var(--nerv-red)';
             const statusIcon = STATUS_ICONS[t.status] || '?';
             const statusColor = STATUS_COLORS[t.status] || 'var(--nerv-dim-green)';
             return `
-                <div class="stale-row" style="display:flex;gap:.5rem;align-items:center;margin-bottom:.5rem;padding:.4rem .5rem;background:var(--bg-card);border-left:2px solid var(--nerv-red)">
+                <div class="stale-row" style="display:flex;gap:.5rem;align-items:center;margin-bottom:.5rem;padding:.4rem .5rem;background:var(--bg-card);border-left:2px solid ${borderColor}">
+                    ${severityBadge(severity)}
                     <span class="priority-label priority-label-${t.priority ?? 4}" style="flex-shrink:0">P${t.priority ?? 4}</span>
                     <span style="color:${statusColor};flex-shrink:0;font-size:var(--font-size-sm)" title="${esc(t.status)}">${statusIcon}</span>
                     <a href="#/tasks/${esc(t.id)}" class="task-id" style="flex-shrink:0">${esc(t.id)}</a>
                     <span style="color:var(--nerv-white);font-size:var(--font-size-sm);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</span>
-                    <span style="color:var(--nerv-red);font-size:var(--font-size-sm);flex-shrink:0;min-width:3rem;text-align:right">${days}d</span>
+                    <span style="color:${borderColor};font-size:var(--font-size-sm);flex-shrink:0;min-width:3rem;text-align:right">${days}d</span>
                     <div style="display:flex;gap:.25rem;flex-shrink:0">
                         <button class="stale-action" data-action="claim" data-id="${esc(t.id)}" title="Claim"
                             style="background:none;border:1px solid var(--nerv-amber);color:var(--nerv-amber);cursor:pointer;padding:1px 6px;font-size:var(--font-size-sm);font-family:inherit">CLAIM</button>
@@ -208,9 +232,37 @@ const DashboardView = (() => {
             <div class="panel" style="margin-bottom:.75rem">
                 <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center">
                     <span>// STALE ISSUES <span style="color:var(--nerv-red)">(${tasks.length})</span></span>
-                    <span style="color:var(--nerv-dim-green);font-size:var(--font-size-sm)">not updated in 7+ days</span>
+                    <span style="font-size:var(--font-size-sm)">${countParts}</span>
                 </div>
                 <div class="panel-body" id="stale-list">${rows}</div>
+            </div>
+        `;
+    }
+
+    function renderTriage(suggestions) {
+        if (!Array.isArray(suggestions) || suggestions.length === 0) return '';
+
+        const rows = suggestions.map(s => {
+            const style = TRIAGE_ACTION_STYLES[s.action] || TRIAGE_ACTION_STYLES.close;
+            return `
+                <div class="triage-row" style="display:flex;gap:.5rem;align-items:center;margin-bottom:.5rem;padding:.4rem .5rem;background:var(--bg-card);border-left:2px solid ${style.border}">
+                    ${severityBadge(s.severity)}
+                    <a href="#/tasks/${esc(s.task_id)}" class="task-id" style="flex-shrink:0">${esc(s.task_id)}</a>
+                    <span style="color:var(--nerv-white);font-size:var(--font-size-sm);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.title)}</span>
+                    <span style="color:var(--nerv-dim-green);font-size:10px;max-width:12rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(s.reason)}">${esc(s.reason)}</span>
+                    <button class="triage-action" data-action="${esc(s.action)}" data-id="${esc(s.task_id)}"
+                        style="background:none;border:1px solid ${style.border};color:${style.color};cursor:pointer;padding:1px 6px;font-size:var(--font-size-sm);font-family:inherit">${style.label}</button>
+                </div>
+            `;
+        }).join('');
+
+        return `
+            <div class="panel" style="margin-bottom:.75rem">
+                <div class="panel-title" style="display:flex;justify-content:space-between;align-items:center">
+                    <span>// NEEDS ATTENTION <span style="color:var(--nerv-amber)">(${suggestions.length})</span></span>
+                    <span style="color:var(--nerv-dim-green);font-size:var(--font-size-sm)">triage suggestions</span>
+                </div>
+                <div class="panel-body" id="triage-list">${rows}</div>
             </div>
         `;
     }
@@ -225,14 +277,39 @@ const DashboardView = (() => {
             } else if (action === 'close') {
                 await API.closeTask(id, 'Closed as stale — no activity');
             } else if (action === 'deprioritize') {
-                // Get current task details to determine new priority
                 const task = await API.getTask(id);
                 const curPrio = task.priority ?? 2;
                 const newPrio = Math.min(curPrio + 1, 4);
                 await API.updateTask(id, { priority: newPrio });
             }
-            // Remove the row from the UI
             const row = btnEl.closest('.stale-row');
+            if (row) {
+                row.style.opacity = '0.3';
+                setTimeout(() => row.remove(), 300);
+            }
+        } catch (err) {
+            btnEl.textContent = 'ERR';
+            btnEl.style.color = 'var(--nerv-red)';
+            setTimeout(() => { btnEl.textContent = origText; btnEl.disabled = false; btnEl.style.color = ''; }, 2000);
+        }
+    }
+
+    async function handleTriageAction(action, id, btnEl) {
+        const origText = btnEl.textContent;
+        btnEl.textContent = '...';
+        btnEl.disabled = true;
+        try {
+            if (action === 'close') {
+                await API.closeTask(id, 'Triaged: closed as stale');
+            } else if (action === 'defer') {
+                const task = await API.getTask(id);
+                const newPrio = Math.min((task.priority ?? 2) + 1, 4);
+                await API.updateTask(id, { priority: newPrio, status: 'deferred' });
+            } else if (action === 'reassign') {
+                // Clear assignee so it can be reassigned
+                await API.updateTask(id, { assignee: '' });
+            }
+            const row = btnEl.closest('.triage-row');
             if (row) {
                 row.style.opacity = '0.3';
                 setTimeout(() => row.remove(), 300);
@@ -247,13 +324,14 @@ const DashboardView = (() => {
     let _refreshTimer = null;
 
     async function fetchAll() {
-        const [statsRes, priorityRes, typeRes, epicsRes, readyRes, staleRes] = await Promise.allSettled([
+        const [statsRes, priorityRes, typeRes, epicsRes, readyRes, staleRes, triageRes] = await Promise.allSettled([
             fetch('/api/stats').then(r => r.json()),
             fetch('/api/stats/counts?group_by=priority').then(r => r.json()),
             fetch('/api/stats/counts?group_by=type').then(r => r.json()),
             fetch('/api/epics').then(r => r.json()),
             fetch('/api/tasks/ready').then(r => r.json()),
-            fetch('/api/tasks/stale?days=7').then(r => r.json()),
+            fetch('/api/tasks/stale?days=14').then(r => r.json()),
+            fetch('/api/triage').then(r => r.json()),
         ]);
         return {
             stats:    statsRes.status    === 'fulfilled' ? statsRes.value    : null,
@@ -262,6 +340,7 @@ const DashboardView = (() => {
             epics:    epicsRes.status    === 'fulfilled' ? epicsRes.value    : null,
             ready:    readyRes.status    === 'fulfilled' ? readyRes.value    : null,
             stale:    staleRes.status    === 'fulfilled' ? staleRes.value    : null,
+            triage:   triageRes.status   === 'fulfilled' ? triageRes.value   : null,
         };
     }
 
@@ -284,20 +363,22 @@ const DashboardView = (() => {
                 const d = await fetchAll();
 
                 // ready tasks may be wrapped in {tasks:[...]}
-                const readyTasks = Array.isArray(d.ready) ? d.ready : (d.ready?.tasks || []);
-                const epics      = Array.isArray(d.epics) ? d.epics : (d.epics?.epics || []);
-                const staleTasks = Array.isArray(d.stale) ? d.stale : [];
+                const readyTasks      = Array.isArray(d.ready) ? d.ready : (d.ready?.tasks || []);
+                const epics           = Array.isArray(d.epics) ? d.epics : (d.epics?.epics || []);
+                const staleTasks      = Array.isArray(d.stale) ? d.stale : [];
+                const triageSuggestions = Array.isArray(d.triage) ? d.triage : [];
 
                 content.innerHTML = `
-                    ${d.stats    ? renderStats(d.stats)           : ''}
-                    ${staleTasks.length ? renderStale(staleTasks)  : ''}
-                    ${d.priority ? renderPriorityCounts(d.priority) : ''}
-                    ${d.type     ? renderTypeCounts(d.type)        : ''}
-                    ${epics.length ? renderEpics(epics)            : ''}
-                    ${readyTasks.length ? renderReady(readyTasks)  : ''}
+                    ${d.stats    ? renderStats(d.stats)                       : ''}
+                    ${triageSuggestions.length ? renderTriage(triageSuggestions) : ''}
+                    ${staleTasks.length ? renderStale(staleTasks)              : ''}
+                    ${d.priority ? renderPriorityCounts(d.priority)            : ''}
+                    ${d.type     ? renderTypeCounts(d.type)                    : ''}
+                    ${epics.length ? renderEpics(epics)                        : ''}
+                    ${readyTasks.length ? renderReady(readyTasks)              : ''}
                 `;
 
-                // Wire up stale triage action buttons
+                // Wire up stale action buttons
                 const staleList = document.getElementById('stale-list');
                 if (staleList) {
                     staleList.addEventListener('click', (e) => {
@@ -306,6 +387,18 @@ const DashboardView = (() => {
                         const action = btn.dataset.action;
                         const id = btn.dataset.id;
                         if (action && id) handleStaleAction(action, id, btn);
+                    });
+                }
+
+                // Wire up triage action buttons
+                const triageList = document.getElementById('triage-list');
+                if (triageList) {
+                    triageList.addEventListener('click', (e) => {
+                        const btn = e.target.closest('.triage-action');
+                        if (!btn) return;
+                        const action = btn.dataset.action;
+                        const id = btn.dataset.id;
+                        if (action && id) handleTriageAction(action, id, btn);
                     });
                 }
                 if (refreshStatus) {
@@ -319,9 +412,18 @@ const DashboardView = (() => {
         await load();
         _refreshTimer = setInterval(load, 30_000);
 
-        // Clean up timer when navigating away
+        // Subscribe to live updates — refresh dashboard on any task event
+        if (window._dashboardUnsubscribe) window._dashboardUnsubscribe();
+        function onLiveUpdate() { load(); }
+        if (window.LiveUpdateBus) {
+            window.LiveUpdateBus.subscribe(onLiveUpdate);
+            window._dashboardUnsubscribe = () => window.LiveUpdateBus.unsubscribe(onLiveUpdate);
+        }
+
+        // Clean up timer and subscription when navigating away
         window.addEventListener('hashchange', () => {
             if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer = null; }
+            if (window._dashboardUnsubscribe) { window._dashboardUnsubscribe(); window._dashboardUnsubscribe = null; }
         }, { once: true });
     }
 

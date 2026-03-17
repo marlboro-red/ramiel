@@ -170,9 +170,14 @@ const API = (() => {
       return request(`/graph/${encodeURIComponent(id)}?${params}`);
     },
 
-    /** GET /api/tasks/stale?days=N — stale tasks not updated in N days */
-    getStaleTasks(days = 7) {
+    /** GET /api/tasks/stale?days=N — stale tasks with severity classification */
+    getStaleTasks(days = 14) {
       return request(`/tasks/stale?days=${days}`);
+    },
+
+    /** GET /api/triage — actionable triage suggestions for stale tasks */
+    getTriageSuggestions() {
+      return request('/triage');
     },
 
     /** GET /api/tasks/ranked — ready tasks ranked by impact score */
