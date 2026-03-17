@@ -1,6 +1,7 @@
 mod app;
 mod beads;
 mod config;
+mod critical_path;
 mod impact;
 mod models;
 mod ui;
@@ -606,6 +607,11 @@ async fn main() -> Result<()> {
                             app.open_label_filter();
                         }
                         // Filter/sort controls
+                        KeyCode::Char('i') => {
+                            app.sort_field = app::SortField::Impact;
+                            app.sort_ascending = false;
+                            app.recompute_visible();
+                        }
                         KeyCode::Char('s') => {
                             app.cycle_sort();
                         }

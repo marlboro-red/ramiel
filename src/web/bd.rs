@@ -693,3 +693,90 @@ pub async fn epic_status(dir: &str) -> Result<serde_json::Value> {
     }).collect();
     Ok(serde_json::Value::Array(result))
 }
+
+// ── Critical Path Engine ─────────────────────────────────────────────────────
+
+use ramiel::critical_path::{self, DepGraph, TaskNode};
+
+/// Build a DepGraph from all tasks + DOT blocking edges.
+async fn build_dep_graph(dir: &str) -> Result<DepGraph> {
+    let tasks = list_tasks(dir, None, None).await?;
+    let dot = graph_dot(dir, None).await.unwrap_or_default();
+
+    let mut graph = DepGraph::new();
+    for task in &tasks {
+        graph.add_node(TaskNode {
+            id: task.id.clone(),
+            title: task.title.clone(),
+            status: task.status.clone(),
+            priority: task.priority,
+        });
+    }
+    for (blocker, blocked) in critical_path::parse_blocking_edges_from_dot(&dot) {
+        graph.add_blocking_edge(&blocker, &blocked);
+    }
+    Ok(graph)
+}
+
+/// Ready tasks ranked by impact score descending.
+pub async fn list_ready_ranked(dir: &str) -> Result<serde_json::Value> {
+    let graph = build_dep_graph(dir).await?;
+    let scores = critical_path::compute_impact_scores(&graph);
+    let (_, cp_set) = critical_path::compute_critical_path(&graph);
+    let ready = list_ready(dir).await?;
+
+    let mut ranked: Vec<serde_json::Value> = ready
+        .into_iter()
+        .map(|t| {
+            let score = scores.get(&t.id).map(|s| s.score).unwrap_or(0.0);
+            let on_cp = cp_set.contains(&t.id);
+            serde_json::json!({
+                "id": t.id,
+                "title": t.title,
+                "status": t.status,
+                "priority": t.priority,
+                "impact_score": score,
+                "on_critical_path": on_cp,
+            })
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        let sa = a["impact_score"].as_f64().unwrap_or(0.0);
+        let sb = b["impact_score"].as_f64().unwrap_or(0.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    Ok(serde_json::Value::Array(ranked))
+}
+
+/// Top bottleneck tasks ranked by impact score.
+pub async fn get_bottlenecks(dir: &str) -> Result<serde_json::Value> {
+    let graph = build_dep_graph(dir).await?;
+    let scores = critical_path::compute_impact_scores(&graph);
+    let bottlenecks = critical_path::compute_bottlenecks(&graph, &scores, 10);
+    Ok(serde_json::to_value(bottlenecks).unwrap_or_default())
+}
+
+/// The critical path chain (ordered task IDs).
+pub async fn get_critical_path(dir: &str) -> Result<serde_json::Value> {
+    let graph = build_dep_graph(dir).await?;
+    let (path, _) = critical_path::compute_critical_path(&graph);
+
+    // Enrich with task details
+    let enriched: Vec<serde_json::Value> = path
+        .iter()
+        .filter_map(|id| {
+            graph.nodes.get(id).map(|n| {
+                serde_json::json!({
+                    "id": n.id,
+                    "title": n.title,
+                    "status": n.status,
+                    "priority": n.priority,
+                })
+            })
+        })
+        .collect();
+
+    Ok(serde_json::Value::Array(enriched))
+}

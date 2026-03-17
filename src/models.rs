@@ -168,6 +168,18 @@ pub struct ListFilters {
     pub parent: Option<String>,
 }
 
+/// A ready task ranked by impact score (critical path engine output).
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RankedTask {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: Option<i64>,
+    pub impact_score: f64,
+    pub on_critical_path: bool,
+}
+
 /// Direction for dependency traversal
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

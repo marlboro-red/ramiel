@@ -169,5 +169,20 @@ const API = (() => {
       const params = new URLSearchParams({ format: 'json', depth, direction });
       return request(`/graph/${encodeURIComponent(id)}?${params}`);
     },
+
+    /** GET /api/tasks/ranked — ready tasks ranked by impact score */
+    getRankedTasks() {
+      return request('/tasks/ranked');
+    },
+
+    /** GET /api/bottlenecks — top bottleneck tasks */
+    getBottlenecks() {
+      return request('/bottlenecks');
+    },
+
+    /** GET /api/critical-path — critical path chain */
+    getCriticalPath() {
+      return request('/critical-path');
+    },
   };
 })();

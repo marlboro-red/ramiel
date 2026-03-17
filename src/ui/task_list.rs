@@ -6,7 +6,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::app::{App, Focus};
+use crate::app::{App, Focus, SortField};
 use super::theme::*;
 
 /// Strip the common project prefix from an ID (e.g. "ramiel-ckk" → "ckk").
@@ -39,6 +39,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
 
     // Owner column width — trim email to username portion
     let owner_col_w = 12usize;
+
+    // Show impact column when impact sort is active or there's meaningful data
+    let show_impact = app.sort_field == SortField::Impact || !app.impact_scores.is_empty();
+    let impact_col_w = if show_impact { 5usize } else { 0 }; // "99.0" + space
 
     let items: Vec<ListItem> = tree
         .iter()
@@ -75,14 +79,34 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 .split('@').next().unwrap_or("")
                 .chars().take(owner_col_w).collect::<String>();
 
+            // Critical path / impact indicators
+            let on_cp = app.is_on_critical_path(&task.id);
+            let impact = app.impact_score(&task.id);
+
+            let cp_marker = if on_cp { "*" } else { " " };
+
+            // Impact score column: compact display
+            let impact_str = if show_impact {
+                if impact > 0.0 {
+                    format!("{:>4.0} ", impact)
+                } else {
+                    "   - ".to_string()
+                }
+            } else {
+                String::new()
+            };
+
             // Available width for title: subtract fixed columns
-            // Format: <indent><tree> <icon> <prio>  <short_id>  <title...>  <owner>
+            // Format: <indent><tree> <cp> <icon> <prio>  <impact>  <short_id>  <title...>  <owner>
             let fixed = 2 // border
                 + indent_str.len()
                 + tree_sym.len()
+                + 1  // cp marker
+                + 1  // space
                 + 2  // icon + space
                 + prio_str.len()
                 + 2  // spacing
+                + impact_col_w
                 + short.len()
                 + 2  // spacing
                 + owner_col_w
@@ -96,12 +120,34 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             // Pad title to fill column
             let title_padded = format!("{:<width$}", title_trunc, width = avail);
 
-            let line = Line::from(vec![
+            let mut spans = vec![
                 Span::raw(indent_str),
                 Span::styled(tree_sym, dim_style()),
+                Span::styled(
+                    cp_marker.to_string(),
+                    if on_cp {
+                        default_style().fg(NERV_ORANGE).add_modifier(Modifier::BOLD)
+                    } else {
+                        dim_style()
+                    },
+                ),
                 Span::styled(format!("{} ", icon), default_style().fg(color)),
                 Span::styled(prio_str, steel_style()),
                 Span::raw("  "),
+            ];
+
+            if show_impact {
+                spans.push(Span::styled(
+                    impact_str,
+                    if impact > 0.0 {
+                        steel_style().add_modifier(Modifier::BOLD)
+                    } else {
+                        dim_style()
+                    },
+                ));
+            }
+
+            spans.extend([
                 Span::styled(short.to_string(), default_style().add_modifier(Modifier::BOLD)),
                 Span::raw("  "),
                 Span::styled(title_padded, content_style()),
@@ -111,7 +157,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 ),
             ]);
 
-            ListItem::new(line)
+            ListItem::new(Line::from(spans))
         })
         .collect();
 

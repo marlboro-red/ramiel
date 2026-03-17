@@ -82,6 +82,12 @@ const Router = (() => {
       return;
     }
 
+    // /critical-path
+    if (path === '/critical-path') {
+      CriticalPathView.render(container);
+      return;
+    }
+
     // /query
     if (path === '/query') {
       QueryView.render(container);

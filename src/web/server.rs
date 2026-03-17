@@ -83,7 +83,11 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         // Stats & epics
         .route("/stats", get(get_stats))
         .route("/stats/counts", get(get_counts))
-        .route("/epics", get(get_epics));
+        .route("/epics", get(get_epics))
+        // Critical path engine (ramiel-7ml)
+        .route("/tasks/ranked", get(get_tasks_ranked))
+        .route("/bottlenecks", get(get_bottlenecks))
+        .route("/critical-path", get(get_critical_path));
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -607,6 +611,32 @@ async fn get_counts(
 /// GET /api/epics
 async fn get_epics(State(state): State<AppState>) -> impl IntoResponse {
     match bd::epic_status(state.dir.as_str()).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+// ── Critical path engine handlers (ramiel-7ml) ──────────────────────────────
+
+/// GET /api/tasks/ranked — ready tasks sorted by impact score descending
+async fn get_tasks_ranked(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::list_ready_ranked(state.dir.as_str()).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/bottlenecks — top bottleneck tasks with fan-out details
+async fn get_bottlenecks(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::get_bottlenecks(state.dir.as_str()).await {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/critical-path — ordered critical path chain
+async fn get_critical_path(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::get_critical_path(state.dir.as_str()).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => internal_error(e).into_response(),
     }
