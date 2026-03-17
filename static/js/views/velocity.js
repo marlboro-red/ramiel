@@ -1,351 +1,358 @@
-/** Velocity charts view — throughput, backlog, lead time, epic burndown (ramiel-tw4.5) */
+/** Velocity charts and burndown dashboard (ramiel-y5v) */
 
 const VelocityView = (() => {
-    const CHART_W = 600;
-    const CHART_H = 200;
-    const PAD = { top: 20, right: 20, bottom: 40, left: 50 };
-    const INNER_W = CHART_W - PAD.left - PAD.right;
-    const INNER_H = CHART_H - PAD.top - PAD.bottom;
-
-    const COLORS = {
-        closed:      'var(--accent-green)',
-        created:     'var(--accent-orange)',
-        open:        'var(--status-open)',
-        inProgress:  'var(--status-progress)',
-        blocked:     'var(--status-blocked)',
-        avgLead:     'var(--accent-green)',
-        p90Lead:     'var(--accent-orange)',
-        projected:   'var(--text-tertiary)',
-    };
+    let _refreshTimer = null;
 
     function esc(s) {
-        return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
     }
 
-    // SVG chart helpers
-    function svgOpen(w, h) {
-        return `<svg viewBox="0 0 ${w} ${h}" width="100%" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" style="overflow:visible">`;
+    function fmtHours(h) {
+        if (h >= 24) return `${(h / 24).toFixed(1)}d`;
+        return `${h.toFixed(1)}h`;
     }
 
-    function xScale(i, n) {
-        if (n <= 1) return PAD.left + INNER_W / 2;
-        return PAD.left + (i / (n - 1)) * INNER_W;
+    // ── D3 chart helpers ─────────────────────────────────────────────────
+
+    const COLORS = {
+        green:   '#39FF14',
+        orange:  '#FF6B00',
+        amber:   '#CC9500',
+        red:     '#CC3030',
+        purple:  '#C800FF',
+        dimGreen:'#1A5C0A',
+        white:   '#d4e5d4',
+        muted:   '#7a8f7a',
+        bg:      '#08090a',
+        card:    '#131615',
+        border:  '#1e2820',
+    };
+
+    const MARGIN = { top: 24, right: 20, bottom: 32, left: 48 };
+
+    function makeChartSvg(container, width, height) {
+        const svg = d3.select(container)
+            .append('svg')
+            .attr('width', width)
+            .attr('height', height)
+            .style('display', 'block');
+        return svg;
     }
 
-    function yScale(val, maxVal) {
-        if (maxVal <= 0) return PAD.top + INNER_H;
-        return PAD.top + INNER_H - (val / maxVal) * INNER_H;
+    function addAxes(svg, xScale, yScale, width, height) {
+        svg.append('g')
+            .attr('transform', `translate(0,${height - MARGIN.bottom})`)
+            .call(d3.axisBottom(xScale).ticks(6).tickSize(0))
+            .call(g => g.select('.domain').attr('stroke', COLORS.border))
+            .call(g => g.selectAll('text')
+                .attr('fill', COLORS.muted)
+                .attr('font-size', '10px')
+                .attr('transform', 'rotate(-30)')
+                .attr('text-anchor', 'end'));
+
+        svg.append('g')
+            .attr('transform', `translate(${MARGIN.left},0)`)
+            .call(d3.axisLeft(yScale).ticks(5).tickSize(0))
+            .call(g => g.select('.domain').attr('stroke', COLORS.border))
+            .call(g => g.selectAll('text')
+                .attr('fill', COLORS.muted)
+                .attr('font-size', '10px'));
+
+        svg.append('g')
+            .attr('transform', `translate(${MARGIN.left},0)`)
+            .call(d3.axisLeft(yScale).ticks(5).tickSize(-(width - MARGIN.left - MARGIN.right)).tickFormat(''))
+            .call(g => g.select('.domain').remove())
+            .call(g => g.selectAll('line').attr('stroke', COLORS.border).attr('stroke-opacity', 0.5));
     }
 
-    function gridLines(maxVal, steps) {
-        let lines = '';
-        for (let i = 0; i <= steps; i++) {
-            const val = (maxVal / steps) * i;
-            const y = yScale(val, maxVal);
-            lines += `<line x1="${PAD.left}" y1="${y}" x2="${PAD.left + INNER_W}" y2="${y}" stroke="var(--border)" stroke-width="0.5"/>`;
-            lines += `<text x="${PAD.left - 6}" y="${y + 3}" fill="var(--text-tertiary)" font-size="9" text-anchor="end">${formatNum(val)}</text>`;
-        }
-        return lines;
-    }
+    // ── Throughput bar chart (from weekly history snapshots) ──────────────
 
-    function xLabels(labels) {
-        const n = labels.length;
-        // Show every label if <= 8, otherwise show every other
-        const step = n <= 8 ? 1 : 2;
-        let html = '';
-        for (let i = 0; i < n; i += step) {
-            const x = xScale(i, n);
-            // Format date label: "Mar 10"
-            const d = new Date(labels[i] + 'T00:00:00');
-            const label = d.toLocaleDateString('en', { month: 'short', day: 'numeric' });
-            html += `<text x="${x}" y="${PAD.top + INNER_H + 20}" fill="var(--text-tertiary)" font-size="9" text-anchor="middle">${label}</text>`;
-        }
-        return html;
-    }
-
-    function formatNum(v) {
-        if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
-        if (Number.isInteger(v)) return String(v);
-        return v.toFixed(1);
-    }
-
-    function formatHours(h) {
-        if (h >= 24) return (h / 24).toFixed(1) + 'd';
-        return h.toFixed(1) + 'h';
-    }
-
-    function polyline(data, maxVal, color, dashed) {
-        if (data.length === 0) return '';
-        const n = data.length;
-        const points = data.map((v, i) => `${xScale(i, n)},${yScale(v, maxVal)}`).join(' ');
-        const dash = dashed ? ' stroke-dasharray="4,3"' : '';
-        return `<polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.5"${dash}/>`;
-    }
-
-    function dots(data, maxVal, color, radius) {
-        const n = data.length;
-        return data.map((v, i) => {
-            const x = xScale(i, n);
-            const y = yScale(v, maxVal);
-            return `<circle cx="${x}" cy="${y}" r="${radius || 2.5}" fill="${color}" stroke="var(--bg)" stroke-width="1">
-                <title>${formatNum(v)}</title>
-            </circle>`;
-        }).join('');
-    }
-
-    function areaPath(data, maxVal, color, opacity) {
-        if (data.length === 0) return '';
-        const n = data.length;
-        const baseline = yScale(0, maxVal);
-        let d = `M ${xScale(0, n)},${baseline}`;
-        data.forEach((v, i) => { d += ` L ${xScale(i, n)},${yScale(v, maxVal)}`; });
-        d += ` L ${xScale(n - 1, n)},${baseline} Z`;
-        return `<path d="${d}" fill="${color}" opacity="${opacity || 0.2}" stroke="none"/>`;
-    }
-
-    // stacked area: bottom values + top values
-    function stackedArea(bottomData, topData, maxVal, color, opacity) {
-        if (bottomData.length === 0) return '';
-        const n = bottomData.length;
-        let d = `M ${xScale(0, n)},${yScale(bottomData[0], maxVal)}`;
-        for (let i = 1; i < n; i++) d += ` L ${xScale(i, n)},${yScale(bottomData[i], maxVal)}`;
-        for (let i = n - 1; i >= 0; i--) d += ` L ${xScale(i, n)},${yScale(topData[i], maxVal)}`;
-        d += ' Z';
-        return `<path d="${d}" fill="${color}" opacity="${opacity || 0.3}" stroke="none"/>`;
-    }
-
-    // Chart 1: Throughput line chart
-    function renderThroughputChart(history) {
-        const weeks = history.map(s => s.week_start);
-        const closed = history.map(s => s.closed);
-        const created = history.map(s => s.created);
-        const maxVal = Math.max(...closed, ...created, 1);
-        const steps = Math.min(maxVal, 5);
-
-        return `
-            <div class="panel" style="margin-bottom:1rem">
-                <div class="panel-title">// THROUGHPUT — CLOSED vs CREATED PER WEEK</div>
-                <div class="panel-body" style="overflow-x:auto">
-                    ${svgOpen(CHART_W, CHART_H)}
-                        ${gridLines(maxVal, steps)}
-                        ${xLabels(weeks)}
-                        ${areaPath(closed, maxVal, COLORS.closed, 0.15)}
-                        ${polyline(closed, maxVal, COLORS.closed)}
-                        ${dots(closed, maxVal, COLORS.closed)}
-                        ${polyline(created, maxVal, COLORS.created, true)}
-                        ${dots(created, maxVal, COLORS.created, 2)}
-                        <!-- Legend -->
-                        <circle cx="${PAD.left + 10}" cy="${PAD.top - 8}" r="4" fill="${COLORS.closed}"/>
-                        <text x="${PAD.left + 18}" y="${PAD.top - 5}" fill="var(--text-secondary)" font-size="9">Closed</text>
-                        <circle cx="${PAD.left + 70}" cy="${PAD.top - 8}" r="4" fill="${COLORS.created}"/>
-                        <text x="${PAD.left + 78}" y="${PAD.top - 5}" fill="var(--text-secondary)" font-size="9">Created</text>
-                    </svg>
-                </div>
-            </div>
-        `;
-    }
-
-    // Chart 2: Backlog area chart — stacked open + in_progress
-    function renderBacklogChart(history) {
-        const weeks = history.map(s => s.week_start);
-        const open = history.map(s => s.open_total);
-        const inProg = history.map(s => s.in_progress_total);
-        // Stacked: open at bottom, in_progress on top
-        const stacked = open.map((o, i) => o + inProg[i]);
-        const maxVal = Math.max(...stacked, 1);
-        const steps = Math.min(Math.ceil(maxVal), 5);
-
-        return `
-            <div class="panel" style="margin-bottom:1rem">
-                <div class="panel-title">// BACKLOG — OPEN ISSUES OVER TIME</div>
-                <div class="panel-body" style="overflow-x:auto">
-                    ${svgOpen(CHART_W, CHART_H)}
-                        ${gridLines(maxVal, steps)}
-                        ${xLabels(weeks)}
-                        ${areaPath(open, maxVal, COLORS.open, 0.25)}
-                        ${polyline(open, maxVal, COLORS.open)}
-                        ${dots(open, maxVal, COLORS.open)}
-                        <!-- Legend -->
-                        <rect x="${PAD.left + 10}" y="${PAD.top - 12}" width="8" height="8" fill="${COLORS.open}" opacity="0.4"/>
-                        <text x="${PAD.left + 22}" y="${PAD.top - 5}" fill="var(--text-secondary)" font-size="9">Open backlog</text>
-                    </svg>
-                </div>
-            </div>
-        `;
-    }
-
-    // Chart 3: Lead time chart — avg and p90 lines
-    function renderLeadTimeChart(history) {
-        const weeks = history.map(s => s.week_start);
-        const avg = history.map(s => s.avg_lead_time_hours || 0);
-        const p90 = history.map(s => s.p90_lead_time_hours || 0);
-        const maxVal = Math.max(...p90, ...avg, 1);
-        const steps = Math.min(Math.ceil(maxVal / 24), 5) || 1;
-        // Show grid in days if max > 24h
-        const useDays = maxVal >= 24;
-        const gridMax = useDays ? Math.ceil(maxVal / 24) * 24 : maxVal;
-        const gridSteps = useDays ? Math.min(Math.ceil(maxVal / 24), 5) : Math.min(Math.ceil(maxVal), 5) || 1;
-
-        function gridLinesCustom() {
-            let lines = '';
-            for (let i = 0; i <= gridSteps; i++) {
-                const val = (gridMax / gridSteps) * i;
-                const y = yScale(val, gridMax);
-                lines += `<line x1="${PAD.left}" y1="${y}" x2="${PAD.left + INNER_W}" y2="${y}" stroke="var(--border)" stroke-width="0.5"/>`;
-                const label = useDays ? (val / 24).toFixed(0) + 'd' : val.toFixed(0) + 'h';
-                lines += `<text x="${PAD.left - 6}" y="${y + 3}" fill="var(--text-tertiary)" font-size="9" text-anchor="end">${label}</text>`;
-            }
-            return lines;
+    function renderThroughputChart(container, history, avgThroughput) {
+        if (!history || history.length === 0) {
+            container.innerHTML = '<div style="color:var(--text-tertiary);padding:1rem;text-align:center">No throughput data</div>';
+            return;
         }
 
-        return `
-            <div class="panel" style="margin-bottom:1rem">
-                <div class="panel-title">// LEAD TIME — AVG AND P90</div>
-                <div class="panel-body" style="overflow-x:auto">
-                    ${svgOpen(CHART_W, CHART_H)}
-                        ${gridLinesCustom()}
-                        ${xLabels(weeks)}
-                        ${areaPath(p90, gridMax, COLORS.p90Lead, 0.1)}
-                        ${polyline(p90, gridMax, COLORS.p90Lead, true)}
-                        ${dots(p90, gridMax, COLORS.p90Lead, 2)}
-                        ${areaPath(avg, gridMax, COLORS.avgLead, 0.15)}
-                        ${polyline(avg, gridMax, COLORS.avgLead)}
-                        ${dots(avg, gridMax, COLORS.avgLead)}
-                        <!-- Legend -->
-                        <circle cx="${PAD.left + 10}" cy="${PAD.top - 8}" r="4" fill="${COLORS.avgLead}"/>
-                        <text x="${PAD.left + 18}" y="${PAD.top - 5}" fill="var(--text-secondary)" font-size="9">Avg</text>
-                        <circle cx="${PAD.left + 50}" cy="${PAD.top - 8}" r="4" fill="${COLORS.p90Lead}"/>
-                        <text x="${PAD.left + 58}" y="${PAD.top - 5}" fill="var(--text-secondary)" font-size="9">P90</text>
-                    </svg>
-                </div>
-            </div>
-        `;
+        const w = container.clientWidth || 500;
+        const h = 200;
+        const svg = makeChartSvg(container, w, h);
+
+        const x = d3.scaleBand()
+            .domain(history.map(d => d.week_start))
+            .range([MARGIN.left, w - MARGIN.right])
+            .padding(0.3);
+
+        const maxY = Math.max(d3.max(history, d => d.closed) || 1, 1);
+        const y = d3.scaleLinear()
+            .domain([0, maxY * 1.2])
+            .range([h - MARGIN.bottom, MARGIN.top]);
+
+        addAxes(svg, x, y, w, h);
+
+        svg.selectAll('.bar')
+            .data(history)
+            .join('rect')
+            .attr('class', 'bar')
+            .attr('x', d => x(d.week_start))
+            .attr('y', d => y(d.closed))
+            .attr('width', x.bandwidth())
+            .attr('height', d => Math.max(h - MARGIN.bottom - y(d.closed), 0))
+            .attr('fill', COLORS.green)
+            .attr('opacity', 0.75);
+
+        if (avgThroughput > 0) {
+            svg.append('line')
+                .attr('x1', MARGIN.left)
+                .attr('x2', w - MARGIN.right)
+                .attr('y1', y(avgThroughput))
+                .attr('y2', y(avgThroughput))
+                .attr('stroke', COLORS.orange)
+                .attr('stroke-dasharray', '4,3')
+                .attr('stroke-width', 1.5);
+
+            svg.append('text')
+                .attr('x', w - MARGIN.right - 4)
+                .attr('y', y(avgThroughput) - 4)
+                .attr('text-anchor', 'end')
+                .attr('fill', COLORS.orange)
+                .attr('font-size', '10px')
+                .text(`avg ${avgThroughput.toFixed(1)}/wk`);
+        }
     }
 
-    // Chart 4: Epic burndown — horizontal progress bars with projected completion
-    function renderEpicBurndown(epics) {
-        if (!Array.isArray(epics) || epics.length === 0) {
-            return '';
+    // ── Backlog area chart (from weekly history snapshots) ────────────────
+
+    function renderBacklogChart(container, history) {
+        if (!history || history.length === 0) {
+            container.innerHTML = '<div style="color:var(--text-tertiary);padding:1rem;text-align:center">No snapshot data</div>';
+            return;
         }
 
-        const BAR_H = 180;
-        const BAR_W = CHART_W;
+        const w = container.clientWidth || 500;
+        const h = 200;
+        const svg = makeChartSvg(container, w, h);
+
+        const parseDate = d3.timeParse('%Y-%m-%d');
+        const data = history.map(d => ({
+            date: parseDate(d.week_start),
+            open: d.open_total,
+            closed: d.closed_total,
+        })).filter(d => d.date);
+
+        if (data.length === 0) return;
+
+        const x = d3.scaleTime()
+            .domain(d3.extent(data, d => d.date))
+            .range([MARGIN.left, w - MARGIN.right]);
+
+        const maxY = d3.max(data, d => d.open + d.closed) || 1;
+        const y = d3.scaleLinear()
+            .domain([0, maxY * 1.1])
+            .range([h - MARGIN.bottom, MARGIN.top]);
+
+        addAxes(svg, x, y, w, h);
+
+        // Closed area (bottom)
+        svg.append('path')
+            .datum(data)
+            .attr('fill', COLORS.dimGreen)
+            .attr('opacity', 0.6)
+            .attr('d', d3.area()
+                .x(d => x(d.date))
+                .y0(h - MARGIN.bottom)
+                .y1(d => y(d.closed)));
+
+        // Open area (on top of closed)
+        svg.append('path')
+            .datum(data)
+            .attr('fill', COLORS.amber)
+            .attr('opacity', 0.4)
+            .attr('d', d3.area()
+                .x(d => x(d.date))
+                .y0(d => y(d.closed))
+                .y1(d => y(d.closed + d.open)));
+
+        // Open+closed total line
+        svg.append('path')
+            .datum(data)
+            .attr('fill', 'none')
+            .attr('stroke', COLORS.amber)
+            .attr('stroke-width', 1.5)
+            .attr('d', d3.line()
+                .x(d => x(d.date))
+                .y(d => y(d.closed + d.open)));
+
+        // Legend
+        const legend = svg.append('g')
+            .attr('transform', `translate(${MARGIN.left + 8},${MARGIN.top})`);
+
+        [{ label: 'Open', color: COLORS.amber }, { label: 'Closed', color: COLORS.dimGreen }]
+            .forEach((item, i) => {
+                const g = legend.append('g').attr('transform', `translate(${i * 70}, 0)`);
+                g.append('rect').attr('width', 10).attr('height', 10).attr('fill', item.color).attr('opacity', 0.7);
+                g.append('text').attr('x', 14).attr('y', 9).attr('fill', COLORS.muted).attr('font-size', '10px').text(item.label);
+            });
+    }
+
+    // ── Lead time chart (avg + p90 horizontal lines from metrics) ────────
+
+    function renderLeadTimePanel(container, metrics) {
+        const avgH = metrics.avg_lead_time_hours;
+        const p90H = metrics.p90_lead_time_hours;
+
+        if (avgH === 0 && p90H === 0) {
+            container.innerHTML = '<div style="color:var(--text-tertiary);padding:1rem;text-align:center">No lead time data</div>';
+            return;
+        }
+
+        const w = container.clientWidth || 500;
+        const h = 180;
+        const svg = makeChartSvg(container, w, h);
+
+        const maxH = Math.max(avgH, p90H) * 1.3;
+        const y = d3.scaleLinear()
+            .domain([0, maxH])
+            .range([h - MARGIN.bottom, MARGIN.top]);
+
+        // Y axis
+        svg.append('g')
+            .attr('transform', `translate(${MARGIN.left},0)`)
+            .call(d3.axisLeft(y).ticks(5).tickSize(0).tickFormat(v => fmtHours(v)))
+            .call(g => g.select('.domain').attr('stroke', COLORS.border))
+            .call(g => g.selectAll('text').attr('fill', COLORS.muted).attr('font-size', '10px'));
+
+        // Grid
+        svg.append('g')
+            .attr('transform', `translate(${MARGIN.left},0)`)
+            .call(d3.axisLeft(y).ticks(5).tickSize(-(w - MARGIN.left - MARGIN.right)).tickFormat(''))
+            .call(g => g.select('.domain').remove())
+            .call(g => g.selectAll('line').attr('stroke', COLORS.border).attr('stroke-opacity', 0.5));
+
+        // Average line
+        svg.append('line')
+            .attr('x1', MARGIN.left).attr('x2', w - MARGIN.right)
+            .attr('y1', y(avgH)).attr('y2', y(avgH))
+            .attr('stroke', COLORS.amber).attr('stroke-width', 2);
+
+        svg.append('text')
+            .attr('x', MARGIN.left + 8).attr('y', y(avgH) - 6)
+            .attr('fill', COLORS.amber).attr('font-size', '11px')
+            .text(`Mean: ${fmtHours(avgH)}`);
+
+        // P90 line
+        svg.append('line')
+            .attr('x1', MARGIN.left).attr('x2', w - MARGIN.right)
+            .attr('y1', y(p90H)).attr('y2', y(p90H))
+            .attr('stroke', COLORS.orange).attr('stroke-width', 2)
+            .attr('stroke-dasharray', '6,3');
+
+        svg.append('text')
+            .attr('x', MARGIN.left + 8).attr('y', y(p90H) - 6)
+            .attr('fill', COLORS.orange).attr('font-size', '11px')
+            .text(`P90: ${fmtHours(p90H)}`);
+    }
+
+    // ── Epic burndown ────────────────────────────────────────────────────
+
+    function renderEpicBurndown(container, epics, avgThroughput) {
+        if (!epics || epics.length === 0) {
+            container.innerHTML = '<div style="color:var(--text-tertiary);padding:1rem;text-align:center">No epic data</div>';
+            return;
+        }
 
         const rows = epics.map(e => {
-            const pct = e.progress_pct || 0;
-            const done = e.closed_children || 0;
             const total = e.total_children || 0;
-            const remaining = e.open_children || (total - done);
+            const closed = e.closed_children || 0;
+            const pct = e.progress_pct ?? (total > 0 ? (closed / total * 100) : 0);
+            const remaining = e.open_children ?? (total - closed);
 
-            // Simple linear projection: if done > 0 and pct < 100
-            let projectedLabel = '';
-            if (done > 0 && pct < 100) {
-                // Rough estimate based on current velocity
-                const weeksPerTask = 1; // placeholder — would need historical data
-                const remainingWeeks = remaining * weeksPerTask;
-                projectedLabel = `~${remainingWeeks}w remaining`;
+            // Projected completion
+            let projectionHtml = '';
+            if (remaining > 0 && avgThroughput > 0) {
+                const weeksLeft = remaining / avgThroughput;
+                if (weeksLeft < 1) {
+                    projectionHtml = `<span style="color:${COLORS.green}">~${Math.ceil(weeksLeft * 7)}d left</span>`;
+                } else {
+                    projectionHtml = `<span style="color:${COLORS.amber}">~${weeksLeft.toFixed(1)}w left</span>`;
+                }
+            } else if (remaining === 0 && total > 0) {
+                projectionHtml = `<span style="color:${COLORS.green}">COMPLETE</span>`;
             }
 
             return `
-                <div style="margin-bottom:1rem">
-                    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px">
-                        <div>
-                            <a href="#/tasks/${esc(e.epic_id)}" class="task-id" style="font-size:11px">${esc(e.epic_id)}</a>
-                            <span style="color:var(--text-primary);font-size:12px;margin-left:6px">${esc(e.epic_title)}</span>
-                        </div>
-                        <span style="color:var(--text-secondary);font-size:11px">${done}/${total} (${pct.toFixed(0)}%)${projectedLabel ? ' — ' + projectedLabel : ''}</span>
+                <div style="margin-bottom:.75rem">
+                    <div style="display:flex;justify-content:space-between;margin-bottom:.2rem;align-items:center">
+                        <a href="#/tasks/${esc(e.epic_id)}" class="task-id" style="font-size:var(--font-size-sm)">${esc(e.epic_id)}</a>
+                        <span style="color:var(--nerv-dim-green);font-size:11px">${closed}/${total} (${pct.toFixed(0)}%)</span>
                     </div>
-                    <div style="background:var(--bg-card);height:12px;width:100%;position:relative;overflow:hidden">
-                        <div style="width:${pct.toFixed(1)}%;background:var(--accent-green);height:100%;transition:width .3s"></div>
+                    <div style="color:var(--nerv-white);font-size:12px;margin-bottom:.3rem">${esc(e.epic_title)}</div>
+                    <div style="background:var(--bg-card);height:8px;width:100%;border:1px solid var(--nerv-border)">
+                        <div style="width:${pct.toFixed(1)}%;background:${pct >= 100 ? COLORS.green : COLORS.amber};height:100%;transition:width .3s"></div>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;font-size:10px;margin-top:2px">
+                        <span style="color:var(--text-tertiary)">${remaining} remaining</span>
+                        ${projectionHtml}
                     </div>
                 </div>
             `;
         }).join('');
 
-        return `
-            <div class="panel" style="margin-bottom:1rem">
-                <div class="panel-title">// EPIC BURNDOWN</div>
-                <div class="panel-body">${rows}</div>
-            </div>
-        `;
+        container.innerHTML = rows;
     }
 
-    // Summary cards row
-    function renderSummaryCards(metrics) {
-        if (!metrics) return '';
-        const throughputStr = `${metrics.throughput_last_week} last wk / ${metrics.throughput_4w_avg.toFixed(1)} avg`;
-        const trendIcon = metrics.backlog_trend_direction === 'growing' ? '&#9650;'
-            : metrics.backlog_trend_direction === 'shrinking' ? '&#9660;' : '&#9644;';
-        const trendColor = metrics.backlog_trend_direction === 'growing' ? 'var(--status-blocked)'
-            : metrics.backlog_trend_direction === 'shrinking' ? 'var(--accent-green)' : 'var(--text-secondary)';
+    // ── Metric summary cards ─────────────────────────────────────────────
+
+    function renderMetricCards(metrics) {
+        const throughput = metrics.throughput_4w_avg;
+        const meanLT = metrics.avg_lead_time_hours;
+        const p90LT = metrics.p90_lead_time_hours;
+        const backlogTrend = metrics.backlog_trend;
+        const trendDir = metrics.backlog_trend_direction;
+
+        const trendIcon = trendDir === 'growing' ? '&#9650;' : trendDir === 'shrinking' ? '&#9660;' : '&#9654;';
+        const trendColor = trendDir === 'growing' ? COLORS.red : trendDir === 'shrinking' ? COLORS.green : COLORS.muted;
 
         return `
             <div style="display:flex;flex-wrap:wrap;gap:.75rem;margin-bottom:1rem">
-                <div class="panel" style="flex:1;min-width:140px">
-                    <div class="panel-body" style="text-align:center">
-                        <div style="font-size:1.5rem;color:var(--accent-green);font-weight:bold">${metrics.throughput_last_week}</div>
-                        <div style="font-size:10px;color:var(--text-secondary);letter-spacing:1px">CLOSED LAST WEEK</div>
-                        <div style="font-size:11px;color:var(--text-tertiary);margin-top:2px">${metrics.throughput_4w_avg.toFixed(1)}/wk avg</div>
+                <div class="panel" style="min-width:140px;text-align:center;flex:1">
+                    <div class="panel-body" style="padding:.75rem">
+                        <div style="font-size:1.5rem;color:${COLORS.green};font-weight:bold">${throughput.toFixed(1)}</div>
+                        <div style="font-size:11px;color:${COLORS.muted}">CLOSED/WEEK (4w avg)</div>
                     </div>
                 </div>
-                <div class="panel" style="flex:1;min-width:140px">
-                    <div class="panel-body" style="text-align:center">
-                        <div style="font-size:1.5rem;color:${trendColor};font-weight:bold">${trendIcon} ${Math.abs(metrics.backlog_trend)}</div>
-                        <div style="font-size:10px;color:var(--text-secondary);letter-spacing:1px">BACKLOG TREND (4W)</div>
-                        <div style="font-size:11px;color:var(--text-tertiary);margin-top:2px">${metrics.backlog_trend_direction}</div>
+                <div class="panel" style="min-width:140px;text-align:center;flex:1">
+                    <div class="panel-body" style="padding:.75rem">
+                        <div style="font-size:1.5rem;color:${trendColor};font-weight:bold">${trendIcon} ${Math.abs(backlogTrend)}</div>
+                        <div style="font-size:11px;color:${COLORS.muted}">BACKLOG TREND (4w)</div>
                     </div>
                 </div>
-                <div class="panel" style="flex:1;min-width:140px">
-                    <div class="panel-body" style="text-align:center">
-                        <div style="font-size:1.5rem;color:var(--accent-orange);font-weight:bold">${formatHours(metrics.avg_lead_time_hours)}</div>
-                        <div style="font-size:10px;color:var(--text-secondary);letter-spacing:1px">AVG LEAD TIME</div>
-                        <div style="font-size:11px;color:var(--text-tertiary);margin-top:2px">P90: ${formatHours(metrics.p90_lead_time_hours)}</div>
+                <div class="panel" style="min-width:140px;text-align:center;flex:1">
+                    <div class="panel-body" style="padding:.75rem">
+                        <div style="font-size:1.5rem;color:${COLORS.amber};font-weight:bold">${fmtHours(meanLT)}</div>
+                        <div style="font-size:11px;color:${COLORS.muted}">MEAN LEAD TIME</div>
                     </div>
                 </div>
-                <div class="panel" style="flex:1;min-width:140px">
-                    <div class="panel-body" style="text-align:center">
-                        <div style="font-size:1.5rem;color:var(--text-primary);font-weight:bold">${metrics.total_open + metrics.total_in_progress}</div>
-                        <div style="font-size:10px;color:var(--text-secondary);letter-spacing:1px">OPEN + IN PROGRESS</div>
-                        <div style="font-size:11px;color:var(--text-tertiary);margin-top:2px">${metrics.total_closed} closed total</div>
+                <div class="panel" style="min-width:140px;text-align:center;flex:1">
+                    <div class="panel-body" style="padding:.75rem">
+                        <div style="font-size:1.5rem;color:${COLORS.orange};font-weight:bold">${fmtHours(p90LT)}</div>
+                        <div style="font-size:11px;color:${COLORS.muted}">P90 LEAD TIME</div>
                     </div>
                 </div>
             </div>
         `;
     }
 
-    let _refreshTimer = null;
-    let _liveHandler = null;
-
-    async function fetchAll() {
-        const [metricsRes, historyRes, burndownRes] = await Promise.allSettled([
-            fetch('/api/velocity').then(r => r.json()),
-            fetch('/api/velocity/history?weeks=12').then(r => r.json()),
-            fetch('/api/epics/burndown').then(r => r.json()),
-        ]);
-        return {
-            metrics:  metricsRes.status  === 'fulfilled' ? metricsRes.value  : null,
-            history:  historyRes.status  === 'fulfilled' ? historyRes.value  : null,
-            burndown: burndownRes.status === 'fulfilled' ? burndownRes.value : null,
-        };
-    }
-
-    function cleanup() {
-        if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer = null; }
-        if (_liveHandler && window.LiveUpdateBus) {
-            window.LiveUpdateBus.unsubscribe(_liveHandler);
-            _liveHandler = null;
-        }
-    }
+    // ── Main render ──────────────────────────────────────────────────────
 
     async function render(el) {
-        cleanup();
+        if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer = null; }
 
         el.innerHTML = `
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem">
-                <span style="color:var(--text-secondary);font-size:10px;letter-spacing:2px">// VELOCITY</span>
-                <span id="vel-refresh-status" style="color:var(--text-tertiary);font-size:11px"></span>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:.75rem">
+                <span style="color:var(--nerv-dim-green)">// VELOCITY &amp; BURNDOWN</span>
+                <span id="vel-refresh-status" style="color:var(--nerv-dim-green);font-size:11px"></span>
             </div>
-            <div id="vel-content"><div class="loading-state">// LOADING...</div></div>
+            <div id="vel-content"><div class="loading-state">// LOADING VELOCITY DATA...</div></div>
         `;
 
         const content = document.getElementById('vel-content');
@@ -353,47 +360,83 @@ const VelocityView = (() => {
 
         async function load() {
             try {
-                const d = await fetchAll();
-                const history = Array.isArray(d.history) ? d.history : [];
-                const burndown = Array.isArray(d.burndown) ? d.burndown : [];
+                const [metrics, history, burndown] = await Promise.all([
+                    API.getVelocityMetrics(),
+                    API.getVelocityHistory(12),
+                    API.getEpicsBurndown(),
+                ]);
 
                 content.innerHTML = `
-                    ${renderSummaryCards(d.metrics)}
-                    <div class="vel-grid">
-                        <div>${history.length ? renderThroughputChart(history) : '<div class="empty-state">No throughput data</div>'}</div>
-                        <div>${history.length ? renderBacklogChart(history) : '<div class="empty-state">No backlog data</div>'}</div>
-                        <div>${history.length ? renderLeadTimeChart(history) : '<div class="empty-state">No lead time data</div>'}</div>
-                        <div>${renderEpicBurndown(burndown)}</div>
+                    ${renderMetricCards(metrics)}
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1rem" id="vel-charts-grid">
+                        <div class="panel">
+                            <div class="panel-title">// WEEKLY THROUGHPUT</div>
+                            <div class="panel-body" id="chart-throughput"></div>
+                        </div>
+                        <div class="panel">
+                            <div class="panel-title">// BACKLOG OVER TIME</div>
+                            <div class="panel-body" id="chart-backlog"></div>
+                        </div>
+                    </div>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem">
+                        <div class="panel">
+                            <div class="panel-title">// LEAD TIME</div>
+                            <div class="panel-body" id="chart-leadtime"></div>
+                        </div>
+                        <div class="panel">
+                            <div class="panel-title">// EPIC BURNDOWN</div>
+                            <div class="panel-body" id="el-burndown" style="padding:.75rem"></div>
+                        </div>
                     </div>
                 `;
+
+                requestAnimationFrame(() => {
+                    renderThroughputChart(
+                        document.getElementById('chart-throughput'),
+                        history,
+                        metrics.throughput_4w_avg
+                    );
+                    renderBacklogChart(
+                        document.getElementById('chart-backlog'),
+                        history
+                    );
+                    renderLeadTimePanel(
+                        document.getElementById('chart-leadtime'),
+                        metrics
+                    );
+                    renderEpicBurndown(
+                        document.getElementById('el-burndown'),
+                        burndown,
+                        metrics.throughput_4w_avg
+                    );
+                });
+
                 if (refreshStatus) {
                     refreshStatus.textContent = `refreshed ${new Date().toLocaleTimeString()}`;
                 }
             } catch (err) {
-                content.innerHTML = `<div class="empty-state" style="color:var(--status-blocked)">Error: ${esc(err.message)}</div>`;
+                content.innerHTML = `<div class="empty-state" style="color:var(--nerv-red)">Error: ${esc(err.message)}</div>`;
             }
         }
 
         await load();
-
-        // Auto-refresh via WebSocket
-        _liveHandler = (msg) => {
-            // Any data change triggers a refresh
-            if (msg && (msg.type === 'task_updated' || msg.type === 'task_created'
-                || msg.type === 'task_closed' || msg.type === 'poll_refresh'
-                || msg.type === 'refresh')) {
-                load();
-            }
-        };
-        if (window.LiveUpdateBus) {
-            window.LiveUpdateBus.subscribe(_liveHandler);
-        }
-
-        // Fallback: periodic refresh every 60s
         _refreshTimer = setInterval(load, 60_000);
 
-        // Cleanup on navigation
-        window.addEventListener('hashchange', cleanup, { once: true });
+        // Also refresh on WebSocket task events (debounced)
+        let _wsDebounce = null;
+        function onLiveUpdate() {
+            if (_wsDebounce) clearTimeout(_wsDebounce);
+            _wsDebounce = setTimeout(load, 2000);
+        }
+        if (window.LiveUpdateBus) {
+            LiveUpdateBus.subscribe(onLiveUpdate);
+        }
+
+        window.addEventListener('hashchange', () => {
+            if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer = null; }
+            if (_wsDebounce) { clearTimeout(_wsDebounce); _wsDebounce = null; }
+            if (window.LiveUpdateBus) LiveUpdateBus.unsubscribe(onLiveUpdate);
+        }, { once: true });
     }
 
     return { render };

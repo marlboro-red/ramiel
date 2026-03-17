@@ -194,5 +194,20 @@ const API = (() => {
     getCriticalPath() {
       return request('/critical-path');
     },
+
+    /** GET /api/velocity — aggregate velocity metrics */
+    getVelocityMetrics() {
+      return request('/velocity');
+    },
+
+    /** GET /api/velocity/history?weeks=N — weekly snapshots for charting */
+    getVelocityHistory(weeks = 12) {
+      return request(`/velocity/history?weeks=${weeks}`);
+    },
+
+    /** GET /api/epics/burndown — per-epic burndown data */
+    getEpicsBurndown() {
+      return request('/epics/burndown');
+    },
   };
 })();

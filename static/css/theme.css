@@ -1339,6 +1339,11 @@ a:hover {
   animation: skeleton-pulse 1.5s ease-in-out infinite;
 }
 
+/* ---- Velocity charts grid ---- */
+#vel-charts-grid {
+  /* Defaults to 2-column grid set inline */
+}
+
 /* ---- Responsive ---- */
 @media (max-width: 768px) {
   #main-content { padding: 16px; }
@@ -1350,6 +1355,11 @@ a:hover {
   .task-table .col-type,
   .task-table .col-owner {
     display: none;
+  }
+
+  #vel-charts-grid,
+  #vel-content > div[style*="grid-template-columns"] {
+    grid-template-columns: 1fr !important;
   }
 }
 
