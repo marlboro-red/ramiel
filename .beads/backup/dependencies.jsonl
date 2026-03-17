@@ -1,3 +1,4 @@
+{"created_at":"2026-03-17T17:03:29Z","created_by":"Chanjun Park","depends_on_id":"ramiel-tw4","issue_id":"ramiel-26d","type":"parent-child"}
 {"created_at":"2026-03-17T16:31:42Z","created_by":"Chanjun Park","depends_on_id":"ramiel-7ml","issue_id":"ramiel-7ml.1","type":"parent-child"}
 {"created_at":"2026-03-17T16:31:47Z","created_by":"Chanjun Park","depends_on_id":"ramiel-7ml","issue_id":"ramiel-7ml.2","type":"parent-child"}
 {"created_at":"2026-03-17T16:32:00Z","created_by":"Chanjun Park","depends_on_id":"ramiel-7ml","issue_id":"ramiel-7ml.3","type":"parent-child"}
@@ -11,6 +12,7 @@
 {"created_at":"2026-03-17T16:32:27Z","created_by":"Chanjun Park","depends_on_id":"ramiel-7ml.4","issue_id":"ramiel-7ml.6","type":"blocks"}
 {"created_at":"2026-03-17T16:32:35Z","created_by":"Chanjun Park","depends_on_id":"ramiel-7ml","issue_id":"ramiel-7ml.7","type":"parent-child"}
 {"created_at":"2026-03-17T16:32:35Z","created_by":"Chanjun Park","depends_on_id":"ramiel-7ml.6","issue_id":"ramiel-7ml.7","type":"blocks"}
+{"created_at":"2026-03-17T17:03:28Z","created_by":"Chanjun Park","depends_on_id":"ramiel-tw4","issue_id":"ramiel-kph","type":"parent-child"}
 {"created_at":"2026-03-17T16:55:05Z","created_by":"Chanjun Park","depends_on_id":"ramiel-pjd","issue_id":"ramiel-pjd.1","type":"parent-child"}
 {"created_at":"2026-03-17T16:55:21Z","created_by":"Chanjun Park","depends_on_id":"ramiel-pjd","issue_id":"ramiel-pjd.2","type":"parent-child"}
 {"created_at":"2026-03-17T16:55:21Z","created_by":"Chanjun Park","depends_on_id":"ramiel-pjd.1","issue_id":"ramiel-pjd.2","type":"blocks"}
@@ -25,3 +27,4 @@
 {"created_at":"2026-03-17T16:54:35Z","created_by":"Chanjun Park","depends_on_id":"ramiel-tw4.2","issue_id":"ramiel-tw4.4","type":"blocks"}
 {"created_at":"2026-03-17T16:54:48Z","created_by":"Chanjun Park","depends_on_id":"ramiel-tw4","issue_id":"ramiel-tw4.5","type":"parent-child"}
 {"created_at":"2026-03-17T16:54:48Z","created_by":"Chanjun Park","depends_on_id":"ramiel-tw4.4","issue_id":"ramiel-tw4.5","type":"blocks"}
+{"created_at":"2026-03-17T17:03:29Z","created_by":"Chanjun Park","depends_on_id":"ramiel-tw4","issue_id":"ramiel-y5v","type":"parent-child"}
