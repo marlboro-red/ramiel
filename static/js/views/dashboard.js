@@ -167,15 +167,75 @@ const DashboardView = (() => {
         `;
     }
 
+    const SEVERITY_COLORS = {
+        abandoned: 'var(--nerv-red)',
+        stale:     'var(--nerv-amber)',
+        warning:   'var(--nerv-dim-green)',
+    };
+    const SEVERITY_ICONS = {
+        abandoned: '🔴',
+        stale:     '🟡',
+        warning:   '⏱',
+    };
+
+    function renderStale(stale, triage) {
+        if (!Array.isArray(stale) || stale.length === 0) return '';
+
+        // Group by severity
+        const counts = { abandoned: 0, stale: 0, warning: 0 };
+        stale.forEach(t => { counts[t.severity] = (counts[t.severity] || 0) + 1; });
+
+        const summary = Object.entries(counts)
+            .filter(([,c]) => c > 0)
+            .map(([sev, c]) => `<span style="color:${SEVERITY_COLORS[sev] || 'var(--nerv-dim-green)'}">${c} ${sev}</span>`)
+            .join(' · ');
+
+        const rows = stale.slice(0, 10).map(t => {
+            const sevColor = SEVERITY_COLORS[t.severity] || 'var(--nerv-dim-green)';
+            const sevIcon  = SEVERITY_ICONS[t.severity]  || '⏱';
+            // Find matching triage suggestion
+            const suggestion = Array.isArray(triage)
+                ? triage.find(s => s.task_id === t.id)
+                : null;
+            const actionHtml = suggestion
+                ? `<span style="color:var(--nerv-amber);font-size:var(--font-size-xs);margin-left:auto;white-space:nowrap" title="${esc(suggestion.reason)}">${esc(suggestion.action)}</span>`
+                : '';
+
+            return `
+                <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:.3rem">
+                    <span style="color:${sevColor};font-size:var(--font-size-sm);width:3.5rem;text-align:right;flex-shrink:0">${sevIcon}${t.staleness_days}d</span>
+                    <span class="priority-label priority-label-${t.priority ?? 4}">P${t.priority ?? 4}</span>
+                    <a href="#/tasks/${esc(t.id)}" class="task-id">${esc(t.id)}</a>
+                    <span style="color:var(--nerv-white);font-size:var(--font-size-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</span>
+                    ${actionHtml}
+                </div>
+            `;
+        }).join('');
+
+        return `
+            <div class="panel" style="margin-bottom:.75rem">
+                <div class="panel-title">// STALE ISSUES</div>
+                <div class="panel-body">
+                    <div style="color:var(--nerv-dim-green);font-size:var(--font-size-sm);margin-bottom:.5rem">
+                        <span style="color:var(--nerv-white)">${stale.length}</span> stale · ${summary}
+                    </div>
+                    ${rows}
+                </div>
+            </div>
+        `;
+    }
+
     let _refreshTimer = null;
 
     async function fetchAll() {
-        const [statsRes, priorityRes, typeRes, epicsRes, readyRes] = await Promise.allSettled([
+        const [statsRes, priorityRes, typeRes, epicsRes, readyRes, staleRes, triageRes] = await Promise.allSettled([
             fetch('/api/stats').then(r => r.json()),
             fetch('/api/stats/counts?group_by=priority').then(r => r.json()),
             fetch('/api/stats/counts?group_by=type').then(r => r.json()),
             fetch('/api/epics').then(r => r.json()),
             fetch('/api/tasks/ready').then(r => r.json()),
+            fetch('/api/stale?days=7').then(r => r.json()),
+            fetch('/api/stale/triage').then(r => r.json()),
         ]);
         return {
             stats:    statsRes.status    === 'fulfilled' ? statsRes.value    : null,
@@ -183,6 +243,8 @@ const DashboardView = (() => {
             type:     typeRes.status     === 'fulfilled' ? typeRes.value     : null,
             epics:    epicsRes.status    === 'fulfilled' ? epicsRes.value    : null,
             ready:    readyRes.status    === 'fulfilled' ? readyRes.value    : null,
+            stale:    staleRes.status    === 'fulfilled' ? staleRes.value    : null,
+            triage:   triageRes.status   === 'fulfilled' ? triageRes.value   : null,
         };
     }
 
@@ -208,8 +270,12 @@ const DashboardView = (() => {
                 const readyTasks = Array.isArray(d.ready) ? d.ready : (d.ready?.tasks || []);
                 const epics      = Array.isArray(d.epics) ? d.epics : (d.epics?.epics || []);
 
+                const staleTasks  = Array.isArray(d.stale) ? d.stale : [];
+                const triageSugs  = Array.isArray(d.triage) ? d.triage : [];
+
                 content.innerHTML = `
                     ${d.stats    ? renderStats(d.stats)           : ''}
+                    ${staleTasks.length ? renderStale(staleTasks, triageSugs) : ''}
                     ${d.priority ? renderPriorityCounts(d.priority) : ''}
                     ${d.type     ? renderTypeCounts(d.type)        : ''}
                     ${epics.length ? renderEpics(epics)            : ''}

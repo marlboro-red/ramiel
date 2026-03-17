@@ -76,6 +76,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 steel_style(),
             ));
         }
+        // Stale count badge (ramiel-pjd)
+        if app.stale_count > 0 {
+            let stale_color = if app.stale_count >= 5 { NERV_SOFT_RED } else { NERV_SOFT_AMBER };
+            filter_parts.push(Span::styled(
+                format!(" ⏰{}", app.stale_count),
+                default_style().fg(stale_color),
+            ));
+        }
     }
 
     let filter_len: usize = filter_parts.iter().map(|s| s.content.len()).sum();

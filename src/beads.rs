@@ -6,7 +6,7 @@ use tokio::process::Command;
 
 use crate::models::{
     CloseResult, Comment, CreateParams, DbStats, Direction, EpicStatus, HistoryEntry, ListFilters,
-    Task, TaskDetail, UpdateParams,
+    StaleSeverity, StaleTask, Task, TaskDetail, TriageSuggestion, UpdateParams,
 };
 
 // ── BeadsClient ───────────────────────────────────────────────────────────────
@@ -528,6 +528,86 @@ impl BeadsClient {
         Ok(crate::impact::detect_bottlenecks(&tasks, &blocks_graph))
     }
 
+    // ── Stale Issue Detection ────────────────────────────────────────────────
+
+    /// List stale tasks — issues not updated within `threshold_days`.
+    /// Classifies each by severity: warning (>7d), stale (>14d), abandoned (>30d).
+    pub async fn list_stale(&self, threshold_days: u32) -> Result<Vec<StaleTask>> {
+        let days_str = threshold_days.to_string();
+        let raw = self
+            .run_bd(&["stale", "--days", &days_str, "--limit", "0", "--json"])
+            .await
+            .context("bd stale failed")?;
+
+        // bd stale --json returns tasks in the standard format; enrich with staleness
+        let tasks: Vec<Task> = serde_json::from_str(&raw)
+            .context("failed to parse bd stale output")?;
+
+        let now = chrono::Utc::now();
+        let stale_tasks: Vec<StaleTask> = tasks
+            .into_iter()
+            .filter_map(|t| {
+                let days = t.updated_at.as_deref()
+                    .and_then(|u| chrono::DateTime::parse_from_rfc3339(u).ok())
+                    .map(|updated| {
+                        let diff = now.signed_duration_since(updated);
+                        diff.num_days().max(0) as u64
+                    })
+                    .unwrap_or(threshold_days as u64);
+
+                let severity = StaleSeverity::from_days(days)?;
+
+                Some(StaleTask {
+                    id: t.id,
+                    title: t.title,
+                    status: t.status,
+                    priority: t.priority,
+                    issue_type: t.issue_type,
+                    owner: t.owner,
+                    updated_at: t.updated_at,
+                    staleness_days: days,
+                    severity: severity.label().to_string(),
+                })
+            })
+            .collect();
+
+        Ok(stale_tasks)
+    }
+
+    /// Generate triage suggestions for stale issues:
+    /// - "close" if blocked with no blockers active, or low priority + abandoned
+    /// - "defer" if low priority and untouched
+    /// - "reassign" if in_progress but owner may be inactive
+    pub async fn get_triage_suggestions(&self) -> Result<Vec<TriageSuggestion>> {
+        let stale_tasks = self.list_stale(7).await?;
+        let mut suggestions = Vec::new();
+
+        for task in &stale_tasks {
+            let (action, reason) = if task.status == "blocked" && task.staleness_days >= 30 {
+                ("close", "Blocked and abandoned for 30+ days — likely no path forward")
+            } else if task.status == "in_progress" && task.staleness_days >= 14 {
+                ("reassign", "In-progress but no activity for 14+ days — owner may be inactive")
+            } else if task.priority.unwrap_or(2) >= 3 && task.staleness_days >= 14 {
+                ("defer", "Low priority and untouched for 14+ days")
+            } else if task.staleness_days >= 30 {
+                ("close", "Untouched for 30+ days — may no longer be relevant")
+            } else {
+                continue;
+            };
+
+            suggestions.push(TriageSuggestion {
+                task_id: task.id.clone(),
+                title: task.title.clone(),
+                staleness_days: task.staleness_days,
+                severity: task.severity.clone(),
+                action: action.to_string(),
+                reason: reason.to_string(),
+            });
+        }
+
+        Ok(suggestions)
+    }
+
     // ── User ──────────────────────────────────────────────────────────────────
 
     /// Return the current user identity (bd config → git config fallback).
@@ -639,4 +719,12 @@ pub async fn create_task(
 
 pub async fn bottlenecks() -> Result<Vec<crate::impact::BottleneckEntry>> {
     BeadsClient::current_dir()?.bottlenecks().await
+}
+
+pub async fn list_stale(threshold_days: u32) -> Result<Vec<StaleTask>> {
+    BeadsClient::current_dir()?.list_stale(threshold_days).await
+}
+
+pub async fn get_triage_suggestions() -> Result<Vec<TriageSuggestion>> {
+    BeadsClient::current_dir()?.get_triage_suggestions().await
 }

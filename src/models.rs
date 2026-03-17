@@ -168,6 +168,66 @@ pub struct ListFilters {
     pub parent: Option<String>,
 }
 
+/// A task that has gone stale (not updated within a threshold).
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct StaleTask {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: Option<i64>,
+    pub issue_type: Option<String>,
+    pub owner: Option<String>,
+    pub updated_at: Option<String>,
+    /// Number of days since last update
+    pub staleness_days: u64,
+    /// "warning" (>7d), "stale" (>14d), "abandoned" (>30d)
+    pub severity: String,
+}
+
+/// Severity levels for stale issues
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StaleSeverity {
+    Warning,   // >7 days
+    Stale,     // >14 days
+    Abandoned, // >30 days
+}
+
+impl StaleSeverity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Stale => "stale",
+            Self::Abandoned => "abandoned",
+        }
+    }
+
+    pub fn from_days(days: u64) -> Option<Self> {
+        if days >= 30 {
+            Some(Self::Abandoned)
+        } else if days >= 14 {
+            Some(Self::Stale)
+        } else if days >= 7 {
+            Some(Self::Warning)
+        } else {
+            None
+        }
+    }
+}
+
+/// An actionable triage suggestion for a stale task.
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct TriageSuggestion {
+    pub task_id: String,
+    pub title: String,
+    pub staleness_days: u64,
+    pub severity: String,
+    /// "close", "defer", "reassign"
+    pub action: String,
+    pub reason: String,
+}
+
 /// Direction for dependency traversal
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

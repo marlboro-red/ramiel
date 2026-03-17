@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Comment, HistoryEntry, Task, TaskDetail, TimelineEntry};
+use crate::models::{Comment, HistoryEntry, StaleTask, Task, TaskDetail, TimelineEntry};
 
 pub const ISSUE_TYPES: &[&str] = &["task", "bug", "feature", "chore", "epic", "decision"];
 pub const PRIORITIES: &[&str] = &["P0", "P1", "P2", "P3", "P4"];
@@ -38,6 +38,7 @@ pub enum ViewFilter {
     InProgress,
     Blocked,
     All,
+    Stale,
 }
 
 impl ViewFilter {
@@ -46,7 +47,8 @@ impl ViewFilter {
             Self::Ready => Self::InProgress,
             Self::InProgress => Self::Blocked,
             Self::Blocked => Self::All,
-            Self::All => Self::Ready,
+            Self::All => Self::Stale,
+            Self::Stale => Self::Ready,
         }
     }
 
@@ -56,6 +58,7 @@ impl ViewFilter {
             Self::InProgress => "PROG",
             Self::Blocked => "BLOCKED",
             Self::All => "ALL",
+            Self::Stale => "STALE",
         }
     }
 
@@ -65,16 +68,18 @@ impl ViewFilter {
             Self::InProgress => 1,
             Self::Blocked => 2,
             Self::All => 3,
+            Self::Stale => 4,
         }
     }
 }
 
-const FILTER_COUNT: usize = 4;
+const FILTER_COUNT: usize = 5;
 const ALL_FILTERS: [ViewFilter; FILTER_COUNT] = [
     ViewFilter::Ready,
     ViewFilter::InProgress,
     ViewFilter::Blocked,
     ViewFilter::All,
+    ViewFilter::Stale,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
@@ -681,6 +686,8 @@ pub enum AppEvent {
     ReopenFailed(String),
     // bdview-cb9: presets
     PresetsLoaded(Vec<FilterPreset>),
+    // ramiel-pjd: stale issue detection
+    StaleLoaded(Vec<StaleTask>),
 }
 
 #[derive(Debug, Clone)]
@@ -771,6 +778,12 @@ pub struct App {
     pub show_preset_picker: bool,
     pub preset_picker_idx: usize,
 
+    // Stale issue tracking (ramiel-pjd)
+    /// Map of task ID → staleness info for badge rendering
+    pub stale_map: HashMap<String, StaleTask>,
+    /// Count of stale issues for header display
+    pub stale_count: usize,
+
     // Channels
     pub tx: mpsc::Sender<AppEvent>,
     pub rx: mpsc::Receiver<AppEvent>,
@@ -822,6 +835,8 @@ impl App {
             preset_input: None,
             show_preset_picker: false,
             preset_picker_idx: 0,
+            stale_map: HashMap::new(),
+            stale_count: 0,
             tx,
             rx,
         }
@@ -1143,6 +1158,11 @@ impl App {
             || !self.sort_ascending
     }
 
+    /// Get the stale info for a task, if it's stale.
+    pub fn stale_info(&self, id: &str) -> Option<&StaleTask> {
+        self.stale_map.get(id)
+    }
+
     pub fn scroll_detail_down(&mut self) {
         self.detail_scroll = self.detail_scroll.saturating_add(1);
     }
@@ -1243,6 +1263,7 @@ impl App {
                 ViewFilter::InProgress => "in_progress".to_string(),
                 ViewFilter::Blocked => "blocked".to_string(),
                 ViewFilter::All => "all".to_string(),
+                ViewFilter::Stale => "stale".to_string(),
             },
             priority_filter: self.priority_filter.map(|pf| match pf {
                 PriorityFilter::Exact(p) => p.to_string(),
@@ -1758,6 +1779,24 @@ impl App {
                     ViewFilter::InProgress => crate::beads::list_in_progress().await,
                     ViewFilter::Blocked => crate::beads::list_blocked().await,
                     ViewFilter::All => crate::beads::list_all().await,
+                    ViewFilter::Stale => {
+                        // Convert StaleTask → Task for the filter cache
+                        crate::beads::list_stale(7).await.map(|stale| {
+                            stale.into_iter().map(|s| crate::models::Task {
+                                id: s.id,
+                                title: s.title,
+                                status: s.status,
+                                priority: s.priority,
+                                issue_type: s.issue_type,
+                                owner: s.owner,
+                                parent: None,
+                                labels: None,
+                                due: None,
+                                created_at: None,
+                                updated_at: s.updated_at,
+                            }).collect()
+                        })
+                    }
                 };
                 match result {
                     Ok(tasks) => {
@@ -1766,6 +1805,19 @@ impl App {
                     Err(e) => {
                         let _ = tx.send(AppEvent::Error(e.to_string())).await;
                     }
+                }
+            });
+        }
+
+        // Refresh stale data (ramiel-pjd)
+        {
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                match crate::beads::list_stale(7).await {
+                    Ok(stale) => {
+                        let _ = tx.send(AppEvent::StaleLoaded(stale)).await;
+                    }
+                    Err(_) => {} // silently ignore — stale data is optional
                 }
             });
         }
@@ -2163,6 +2215,13 @@ impl App {
             }
             AppEvent::PresetsLoaded(presets) => {
                 self.presets = presets;
+            }
+            AppEvent::StaleLoaded(stale_tasks) => {
+                self.stale_count = stale_tasks.len();
+                self.stale_map = stale_tasks
+                    .into_iter()
+                    .map(|s| (s.id.clone(), s))
+                    .collect();
             }
             AppEvent::TaskUpdated(id) => {
                 self.mode = AppMode::Browsing;

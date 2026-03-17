@@ -70,13 +70,27 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             // Short ID (strip project prefix)
             let short = short_id(&task.id);
 
+            // Stale badge: dim clock for warning, amber for stale, red for abandoned
+            let stale_badge = app.stale_info(&task.id).map(|s| {
+                let (icon, color) = match s.severity.as_str() {
+                    "abandoned" => ("⏰", NERV_SOFT_RED),
+                    "stale"     => ("⏰", NERV_SOFT_AMBER),
+                    _           => ("⏱", NERV_STEEL),
+                };
+                (icon, color, s.staleness_days)
+            });
+            let stale_str = stale_badge.as_ref()
+                .map(|(icon, _, days)| format!("{}{:>2}d ", icon, days))
+                .unwrap_or_default();
+
             // Owner: username before '@', truncated
             let owner_str = task.owner.as_deref().unwrap_or("")
                 .split('@').next().unwrap_or("")
                 .chars().take(owner_col_w).collect::<String>();
 
             // Available width for title: subtract fixed columns
-            // Format: <indent><tree> <icon> <prio>  <short_id>  <title...>  <owner>
+            // Format: <indent><tree> <icon> <prio>  <short_id>  <stale?>  <title...>  <owner>
+            let stale_col_w = if stale_badge.is_some() { stale_str.chars().count() } else { 0 };
             let fixed = 2 // border
                 + indent_str.len()
                 + tree_sym.len()
@@ -85,6 +99,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 + 2  // spacing
                 + short.len()
                 + 2  // spacing
+                + stale_col_w
                 + owner_col_w
                 + 1; // trailing space
             let avail = (area.width as usize).saturating_sub(fixed);
@@ -96,7 +111,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             // Pad title to fill column
             let title_padded = format!("{:<width$}", title_trunc, width = avail);
 
-            let line = Line::from(vec![
+            let mut spans = vec![
                 Span::raw(indent_str),
                 Span::styled(tree_sym, dim_style()),
                 Span::styled(format!("{} ", icon), default_style().fg(color)),
@@ -104,12 +119,17 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 Span::raw("  "),
                 Span::styled(short.to_string(), default_style().add_modifier(Modifier::BOLD)),
                 Span::raw("  "),
-                Span::styled(title_padded, content_style()),
-                Span::styled(
-                    format!("{:>width$} ", owner_str, width = owner_col_w),
-                    dim_style(),
-                ),
-            ]);
+            ];
+            if let Some((_, badge_color, _)) = stale_badge {
+                spans.push(Span::styled(stale_str, default_style().fg(badge_color)));
+            }
+            spans.push(Span::styled(title_padded, content_style()));
+            spans.push(Span::styled(
+                format!("{:>width$} ", owner_str, width = owner_col_w),
+                dim_style(),
+            ));
+
+            let line = Line::from(spans);
 
             ListItem::new(line)
         })

@@ -14,6 +14,8 @@ pub struct Task {
     pub owner: Option<String>,
     pub parent: Option<String>,
     pub labels: Option<Vec<String>>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 /// Enriched task from bd show --json (returned as 1-element array)
@@ -220,6 +222,107 @@ pub async fn dep_cycles(dir: &str) -> Result<serde_json::Value> {
         .await
         .context("bd dep cycles failed")?;
     serde_json::from_str(&raw).context("failed to parse bd dep cycles output")
+}
+
+// ── Stale Issue Detection ─────────────────────────────────────────────────────
+
+/// Stale task with staleness metadata
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StaleTask {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub priority: Option<i64>,
+    pub issue_type: Option<String>,
+    pub owner: Option<String>,
+    pub updated_at: Option<String>,
+    pub staleness_days: u64,
+    pub severity: String,
+}
+
+/// Triage suggestion for a stale task
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TriageSuggestion {
+    pub task_id: String,
+    pub title: String,
+    pub staleness_days: u64,
+    pub severity: String,
+    pub action: String,
+    pub reason: String,
+}
+
+/// List stale issues with staleness classification.
+pub async fn list_stale(dir: &str, days: u32) -> Result<Vec<StaleTask>> {
+    let days_str = days.to_string();
+    let raw = run_bd(dir, &["stale", "--days", &days_str, "--limit", "0", "--json"]).await?;
+    let tasks: Vec<Task> = parse_tasks(&raw)?;
+
+    let now = chrono::Utc::now();
+    Ok(tasks
+        .into_iter()
+        .filter_map(|t| {
+            let d = t.updated_at.as_deref()
+                .and_then(|u| chrono::DateTime::parse_from_rfc3339(u).ok())
+                .map(|updated| {
+                    let diff = now.signed_duration_since(updated);
+                    diff.num_days().max(0) as u64
+                })
+                .unwrap_or(days as u64);
+
+            let severity = if d >= 30 {
+                "abandoned"
+            } else if d >= 14 {
+                "stale"
+            } else if d >= 7 {
+                "warning"
+            } else {
+                return None;
+            };
+
+            Some(StaleTask {
+                id: t.id,
+                title: t.title,
+                status: t.status,
+                priority: t.priority,
+                issue_type: t.issue_type,
+                owner: t.owner,
+                updated_at: t.updated_at,
+                staleness_days: d,
+                severity: severity.to_string(),
+            })
+        })
+        .collect())
+}
+
+/// Generate triage suggestions for stale issues.
+pub async fn get_triage_suggestions(dir: &str) -> Result<Vec<TriageSuggestion>> {
+    let stale = list_stale(dir, 7).await?;
+    let mut suggestions = Vec::new();
+
+    for t in &stale {
+        let (action, reason) = if t.status == "blocked" && t.staleness_days >= 30 {
+            ("close", "Blocked and abandoned for 30+ days")
+        } else if t.status == "in_progress" && t.staleness_days >= 14 {
+            ("reassign", "In-progress with no activity for 14+ days")
+        } else if t.priority.unwrap_or(2) >= 3 && t.staleness_days >= 14 {
+            ("defer", "Low priority and untouched for 14+ days")
+        } else if t.staleness_days >= 30 {
+            ("close", "Untouched for 30+ days")
+        } else {
+            continue;
+        };
+
+        suggestions.push(TriageSuggestion {
+            task_id: t.id.clone(),
+            title: t.title.clone(),
+            staleness_days: t.staleness_days,
+            severity: t.severity.clone(),
+            action: action.to_string(),
+            reason: reason.to_string(),
+        });
+    }
+
+    Ok(suggestions)
 }
 
 // ── Graph ─────────────────────────────────────────────────────────────────────

@@ -83,7 +83,10 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         // Stats & epics
         .route("/stats", get(get_stats))
         .route("/stats/counts", get(get_counts))
-        .route("/epics", get(get_epics));
+        .route("/epics", get(get_epics))
+        // Stale issues (ramiel-pjd)
+        .route("/stale", get(get_stale))
+        .route("/stale/triage", get(get_triage_suggestions));
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -608,6 +611,35 @@ async fn get_counts(
 async fn get_epics(State(state): State<AppState>) -> impl IntoResponse {
     match bd::epic_status(state.dir.as_str()).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+// ── Stale issue handlers (ramiel-pjd) ────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct StaleQuery {
+    pub days: Option<u32>,
+}
+
+/// GET /api/stale?days=7
+async fn get_stale(
+    State(state): State<AppState>,
+    Query(params): Query<StaleQuery>,
+) -> impl IntoResponse {
+    let days = params.days.unwrap_or(7);
+    match bd::list_stale(state.dir.as_str(), days).await {
+        Ok(stale) => (StatusCode::OK, Json(serde_json::to_value(stale).unwrap())).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/stale/triage
+async fn get_triage_suggestions(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::get_triage_suggestions(state.dir.as_str()).await {
+        Ok(suggestions) => {
+            (StatusCode::OK, Json(serde_json::to_value(suggestions).unwrap())).into_response()
+        }
         Err(e) => internal_error(e).into_response(),
     }
 }
