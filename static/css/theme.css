@@ -1525,3 +1525,16 @@ a:hover {
   stroke-width: 2.5;
   filter: brightness(1.3);
 }
+
+/* ---- Velocity view ---- */
+.vel-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+
+@media (max-width: 900px) {
+  .vel-grid {
+    grid-template-columns: 1fr;
+  }
+}

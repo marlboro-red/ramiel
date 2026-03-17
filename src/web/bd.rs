@@ -904,6 +904,8 @@ pub struct WeeklySnapshot {
     pub open_total: u64,    // cumulative open at end of week
     pub in_progress_total: u64,
     pub closed_total: u64,
+    pub avg_lead_time_hours: f64,
+    pub p90_lead_time_hours: f64,
 }
 
 /// Aggregate velocity metrics.
@@ -1025,9 +1027,10 @@ pub async fn get_velocity_history(dir: &str, weeks: u32) -> Result<Vec<WeeklySna
     let this_week = week_start(now);
     let weeks = weeks.max(1).min(52); // clamp to reasonable range
 
-    // Bucket tasks by created and closed week
+    // Bucket tasks by created and closed week, and collect lead times per week
     let mut created_per_week: std::collections::HashMap<NaiveDate, u64> = std::collections::HashMap::new();
     let mut closed_per_week: std::collections::HashMap<NaiveDate, u64> = std::collections::HashMap::new();
+    let mut lead_times_per_week: std::collections::HashMap<NaiveDate, Vec<f64>> = std::collections::HashMap::new();
 
     for task in &tasks {
         if let Some(created) = task.created_at.as_deref().and_then(parse_date) {
@@ -1038,6 +1041,11 @@ pub async fn get_velocity_history(dir: &str, weeks: u32) -> Result<Vec<WeeklySna
             if let Some(closed) = task.closed_at.as_deref().and_then(parse_date) {
                 let w = week_start(closed);
                 *closed_per_week.entry(w).or_insert(0) += 1;
+
+                if let Some(created) = task.created_at.as_deref().and_then(parse_date) {
+                    let hours = (closed - created).num_hours().max(0) as f64;
+                    lead_times_per_week.entry(w).or_default().push(hours);
+                }
             }
         }
     }
@@ -1072,6 +1080,13 @@ pub async fn get_velocity_history(dir: &str, weeks: u32) -> Result<Vec<WeeklySna
         .iter()
         .filter(|(w, _)| **w > cutoff)
         .map(|(w, (created, closed, open_total, closed_total))| {
+            let mut lts = lead_times_per_week.get(w).cloned().unwrap_or_default();
+            lts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let avg = if lts.is_empty() { 0.0 } else { lts.iter().sum::<f64>() / lts.len() as f64 };
+            let p90 = if lts.is_empty() { 0.0 } else {
+                let idx = ((lts.len() as f64 * 0.9).ceil() as usize).min(lts.len()) - 1;
+                lts[idx]
+            };
             WeeklySnapshot {
                 week_start: w.format("%Y-%m-%d").to_string(),
                 created: *created,
@@ -1080,6 +1095,8 @@ pub async fn get_velocity_history(dir: &str, weeks: u32) -> Result<Vec<WeeklySna
                 open_total: *open_total,
                 in_progress_total: 0, // approximation — we don't have per-week in_progress snapshots
                 closed_total: *closed_total,
+                avg_lead_time_hours: avg,
+                p90_lead_time_hours: p90,
             }
         })
         .collect();

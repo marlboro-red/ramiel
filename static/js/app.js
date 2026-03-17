@@ -8,6 +8,7 @@
  *   /#/graph              → GraphView (full project graph)
  *   /#/graph/:id          → GraphView (centered on task)
  *   /#/dashboard          → DashboardView
+ *   /#/velocity           → VelocityView
  *   /#/query              → QueryView
  */
 
@@ -79,6 +80,12 @@ const Router = (() => {
     // /dashboard
     if (path === '/dashboard') {
       DashboardView.render(container);
+      return;
+    }
+
+    // /velocity
+    if (path === '/velocity') {
+      VelocityView.render(container);
       return;
     }
 
