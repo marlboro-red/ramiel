@@ -252,6 +252,8 @@ const TaskDetailView = (() => {
 
   // ── Action buttons ────────────────────────────────────────────────────────────
 
+  let triageSuggestion = null;
+
   function renderActionButtons(task) {
     const isClosed = task.status === 'closed';
     if (isClosed) {
@@ -259,9 +261,24 @@ const TaskDetailView = (() => {
     }
     const claimDisabled = task.owner ? 'disabled' : '';
     const claimTitle = task.owner ? `Owned by ${escapeHtml(task.owner)}` : 'Claim this task';
-    return `
+    let html = `
       <button class="btn btn-sm btn-claim" onclick="TaskDetailView.claimTask()" ${claimDisabled} title="${claimTitle}">CLAIM</button>
       <button class="btn btn-sm btn-danger" onclick="TaskDetailView.showCloseModal()" title="Close task">CLOSE</button>`;
+
+    // Add triage action buttons if a suggestion exists for this task
+    if (triageSuggestion) {
+      const actionColors = {
+        close: 'var(--nerv-red)', defer: 'var(--nerv-amber)', reassign: 'var(--nerv-dim-green)',
+      };
+      const actionLabels = { close: 'CLOSE (TRIAGE)', defer: 'DEFER', reassign: 'REASSIGN' };
+      const color = actionColors[triageSuggestion.action] || 'var(--nerv-amber)';
+      const label = actionLabels[triageSuggestion.action] || triageSuggestion.action.toUpperCase();
+      html += `
+        <button class="btn btn-sm" onclick="TaskDetailView.applyTriageAction()"
+          title="${escapeHtml(triageSuggestion.reason)}"
+          style="border-color:${color};color:${color}">${label}</button>`;
+    }
+    return html;
   }
 
   async function claimTask() {
@@ -325,6 +342,30 @@ const TaskDetailView = (() => {
     }
   }
 
+  async function applyTriageAction() {
+    if (!currentId || saveFlight > 0 || !triageSuggestion) return;
+    setFlight(1);
+    try {
+      if (triageSuggestion.action === 'close') {
+        await API.closeTask(currentId, 'Triaged: closed as stale');
+      } else if (triageSuggestion.action === 'defer') {
+        const curPrio = taskData ? (taskData.priority ?? 2) : 2;
+        const newPrio = Math.min(curPrio + 1, 4);
+        await API.updateTask(currentId, { priority: newPrio, status: 'deferred' });
+      } else if (triageSuggestion.action === 'reassign') {
+        await API.updateTask(currentId, { assignee: '' });
+      }
+      triageSuggestion = null;
+      taskData = await API.getTask(currentId);
+      refreshTaskActions(taskData);
+      showToast('Triage action applied', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setFlight(-1);
+    }
+  }
+
   function refreshTaskActions(task) {
     const actionsEl = document.getElementById('action-buttons');
     if (actionsEl) actionsEl.innerHTML = renderActionButtons(task);
@@ -352,14 +393,16 @@ const TaskDetailView = (() => {
       </div>`;
 
     try {
-      const [task, comments, deps, cycles] = await Promise.all([
+      const [task, comments, deps, cycles, triageAll] = await Promise.all([
         API.getTask(id),
         API.getComments(id).catch(() => []),
         API.getDeps(id, 'both').catch(() => []),
         API.getDepCycles().catch(() => []),
+        API.getTriageSuggestions().catch(() => []),
       ]);
       allLabels = await API.getLabels().catch(() => []);
       taskData = task;
+      triageSuggestion = (triageAll || []).find(s => s.task_id === id) || null;
       renderDetail(container, task, comments, deps, cycles);
     } catch (err) {
       container.innerHTML = `<div class="banner banner-error">${escapeHtml(err.message)}</div>`;
@@ -426,6 +469,12 @@ const TaskDetailView = (() => {
          </div>`
       : '';
 
+    const triageBanner = triageSuggestion
+      ? `<div class="banner" style="background:rgba(255,107,0,0.1);border:1px solid var(--nerv-amber);color:var(--nerv-amber);padding:8px 12px;margin-bottom:8px;font-size:var(--font-size-sm)">
+           ⚠ NEEDS TRIAGE — ${escapeHtml(triageSuggestion.reason)} (${triageSuggestion.staleness_days}d stale)
+         </div>`
+      : '';
+
     const commentsHtml =
       comments.length === 0
         ? '<div class="empty-state" style="padding:16px;text-align:left">No comments yet.</div>'
@@ -458,6 +507,7 @@ const TaskDetailView = (() => {
       <div>
         <div class="detail-back" onclick="history.back()">&#8592; Back</div>
         ${cycleWarning}
+        ${triageBanner}
 
         <div class="detail-layout">
           <!-- Main column -->
@@ -967,5 +1017,6 @@ const TaskDetailView = (() => {
     hideCloseModal,
     submitClose,
     reopenTask,
+    applyTriageAction,
   };
 })();

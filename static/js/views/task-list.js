@@ -50,9 +50,24 @@ const TaskListView = (() => {
     return `<span class="label-pill" style="${style}" ${onclick}>${escapeHtml(label)}</span>`;
   }
 
+  const SEVERITY_COLORS = {
+    warning:   'var(--nerv-amber)',
+    stale:     'var(--nerv-red)',
+    abandoned: '#FF2020',
+  };
+
+  function staleBadgeHtml(staleMap, taskId) {
+    const info = staleMap && staleMap[taskId];
+    if (!info) return '';
+    const color = SEVERITY_COLORS[info.severity] || 'var(--nerv-dim-green)';
+    const label = info.severity === 'abandoned' ? 'ABN' : info.severity === 'stale' ? 'STL' : 'WRN';
+    return `<span style="font-size:9px;padding:0 3px;border:1px solid ${color};color:${color};font-family:inherit" title="${info.staleness_days}d stale">${label} ${info.staleness_days}d</span>`;
+  }
+
   let currentStatus = 'all';
   let currentLabel = null;
   let tasks = [];
+  let staleMap = {};
   let selectedIdx = 0;
 
   function getStatusFromUrl(params) {
@@ -80,17 +95,22 @@ const TaskListView = (() => {
     if (!tbody) return;
 
     try {
-      if (searchQ) {
-        tasks = await API.search(searchQ);
-      } else {
-        tasks = await API.getTasks(
-          currentStatus === 'all' ? undefined : currentStatus,
-          currentLabel || undefined
-        );
-      }
+      const [tasksResult, staleResult] = await Promise.allSettled([
+        searchQ
+          ? API.search(searchQ)
+          : API.getTasks(
+              currentStatus === 'all' ? undefined : currentStatus,
+              currentLabel || undefined
+            ),
+        API.getStaleTasks(14),
+      ]);
+      tasks = tasksResult.status === 'fulfilled' ? tasksResult.value : [];
+      const staleTasks = staleResult.status === 'fulfilled' ? staleResult.value : [];
+      staleMap = {};
+      staleTasks.forEach(s => { staleMap[s.id] = s; });
       renderRows(tbody, tasks);
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="7"><div class="banner banner-error">${escapeHtml(err.message)}</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8"><div class="banner banner-error">${escapeHtml(err.message)}</div></td></tr>`;
     }
 
     // Subscribe to live updates — re-render on any task event
@@ -100,16 +120,19 @@ const TaskListView = (() => {
       // Re-fetch then re-render, then pulse the updated row
       (async () => {
         try {
-          let freshTasks;
-          if (searchQ) {
-            freshTasks = await API.search(searchQ);
-          } else {
-            freshTasks = await API.getTasks(
-              currentStatus === 'all' ? undefined : currentStatus,
-              currentLabel || undefined
-            );
-          }
-          tasks = freshTasks;
+          const [freshResult, staleResult] = await Promise.allSettled([
+            searchQ
+              ? API.search(searchQ)
+              : API.getTasks(
+                  currentStatus === 'all' ? undefined : currentStatus,
+                  currentLabel || undefined
+                ),
+            API.getStaleTasks(14),
+          ]);
+          tasks = freshResult.status === 'fulfilled' ? freshResult.value : tasks;
+          const freshStale = staleResult.status === 'fulfilled' ? staleResult.value : [];
+          staleMap = {};
+          freshStale.forEach(s => { staleMap[s.id] = s; });
           const tb = document.getElementById('task-table-body');
           if (!tb) return;
           renderRows(tb, tasks);
@@ -170,6 +193,7 @@ const TaskListView = (() => {
           <th>Status</th>
           <th>ID</th>
           <th>Title</th>
+          <th>Age</th>
           <th>Type</th>
           <th>Owner</th>
           <th>Labels</th>
@@ -183,7 +207,7 @@ const TaskListView = (() => {
 
   function renderRows(tbody, taskList) {
     if (!taskList || taskList.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state">No tasks found.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8"><div class="empty-state">No tasks found.</div></td></tr>`;
       return;
     }
 
@@ -198,6 +222,7 @@ const TaskListView = (() => {
           <td>${statusPillHtml(t.status)}</td>
           <td class="col-id">${escapeHtml(t.id)}</td>
           <td class="col-title">${escapeHtml(t.title)}</td>
+          <td>${staleBadgeHtml(staleMap, t.id)}</td>
           <td class="col-type">${escapeHtml(t.issue_type || '')}</td>
           <td class="col-owner">${escapeHtml(t.owner || '')}</td>
           <td><div class="col-labels">${labelsHtml}</div></td>
