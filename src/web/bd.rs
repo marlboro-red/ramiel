@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::Deserialize;
 use tokio::process::Command;
 
@@ -16,6 +17,7 @@ pub struct Task {
     pub labels: Option<Vec<String>>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
+    pub closed_at: Option<String>,
     pub assignee: Option<String>,
 }
 
@@ -810,4 +812,250 @@ pub async fn get_critical_path(dir: &str) -> Result<serde_json::Value> {
         .collect();
 
     Ok(serde_json::Value::Array(enriched))
+}
+
+// ── Velocity Analytics ───────────────────────────────────────────────────────
+
+/// Return the ISO week start (Monday) for a given date.
+fn week_start(date: NaiveDate) -> NaiveDate {
+    date - chrono::Duration::days(date.weekday().num_days_from_monday() as i64)
+}
+
+/// Parse an RFC 3339 timestamp string into a NaiveDate.
+fn parse_date(s: &str) -> Option<NaiveDate> {
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc).date_naive())
+}
+
+/// A single week's velocity snapshot.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct WeeklySnapshot {
+    pub week_start: String, // ISO date of Monday
+    pub created: u64,
+    pub closed: u64,
+    pub net_change: i64,    // created - closed
+    pub open_total: u64,    // cumulative open at end of week
+    pub in_progress_total: u64,
+    pub closed_total: u64,
+}
+
+/// Aggregate velocity metrics.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct VelocityMetrics {
+    pub throughput_last_week: u64,
+    pub throughput_4w_avg: f64,
+    pub backlog_trend: i64,       // net change last 4 weeks
+    pub backlog_trend_direction: String, // "growing", "shrinking", "stable"
+    pub avg_lead_time_hours: f64,
+    pub p90_lead_time_hours: f64,
+    pub total_open: u64,
+    pub total_closed: u64,
+    pub total_in_progress: u64,
+}
+
+/// GET /api/velocity — compute velocity metrics from all tasks.
+pub async fn get_velocity_metrics(dir: &str) -> Result<VelocityMetrics> {
+    let tasks = list_tasks(dir, None, None).await?;
+    let now = Utc::now().date_naive();
+    let this_week = week_start(now);
+
+    // Compute lead times for closed tasks
+    let mut lead_times: Vec<f64> = Vec::new();
+    let mut closed_per_week: std::collections::HashMap<NaiveDate, u64> = std::collections::HashMap::new();
+    let mut created_per_week: std::collections::HashMap<NaiveDate, u64> = std::collections::HashMap::new();
+
+    let mut total_open = 0u64;
+    let mut total_closed = 0u64;
+    let mut total_in_progress = 0u64;
+
+    for task in &tasks {
+        match task.status.as_str() {
+            "open" | "blocked" | "deferred" => total_open += 1,
+            "in_progress" => total_in_progress += 1,
+            "closed" => total_closed += 1,
+            _ => total_open += 1,
+        }
+
+        // Bucket created_at by week
+        if let Some(created) = task.created_at.as_deref().and_then(parse_date) {
+            let w = week_start(created);
+            *created_per_week.entry(w).or_insert(0) += 1;
+        }
+
+        // For closed tasks: bucket by closed week and compute lead time
+        if task.status == "closed" {
+            if let Some(closed) = task.closed_at.as_deref().and_then(parse_date) {
+                let w = week_start(closed);
+                *closed_per_week.entry(w).or_insert(0) += 1;
+
+                // Lead time = closed_at - created_at
+                if let Some(created) = task.created_at.as_deref().and_then(parse_date) {
+                    let hours = (closed - created).num_hours().max(0) as f64;
+                    lead_times.push(hours);
+                }
+            }
+        }
+    }
+
+    // Throughput: last week and 4-week rolling average
+    let last_week = this_week - chrono::Duration::weeks(1);
+    let throughput_last_week = closed_per_week.get(&last_week).copied().unwrap_or(0);
+
+    let mut throughput_4w: u64 = 0;
+    for i in 1..=4 {
+        let w = this_week - chrono::Duration::weeks(i);
+        throughput_4w += closed_per_week.get(&w).copied().unwrap_or(0);
+    }
+    let throughput_4w_avg = throughput_4w as f64 / 4.0;
+
+    // Backlog trend: net change over last 4 weeks
+    let mut backlog_trend: i64 = 0;
+    for i in 1..=4 {
+        let w = this_week - chrono::Duration::weeks(i);
+        let created = created_per_week.get(&w).copied().unwrap_or(0) as i64;
+        let closed = closed_per_week.get(&w).copied().unwrap_or(0) as i64;
+        backlog_trend += created - closed;
+    }
+    let backlog_trend_direction = if backlog_trend > 0 {
+        "growing".to_string()
+    } else if backlog_trend < 0 {
+        "shrinking".to_string()
+    } else {
+        "stable".to_string()
+    };
+
+    // Lead time stats
+    lead_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let avg_lead_time_hours = if lead_times.is_empty() {
+        0.0
+    } else {
+        lead_times.iter().sum::<f64>() / lead_times.len() as f64
+    };
+    let p90_lead_time_hours = if lead_times.is_empty() {
+        0.0
+    } else {
+        let idx = ((lead_times.len() as f64 * 0.9).ceil() as usize).min(lead_times.len()) - 1;
+        lead_times[idx]
+    };
+
+    Ok(VelocityMetrics {
+        throughput_last_week,
+        throughput_4w_avg,
+        backlog_trend,
+        backlog_trend_direction,
+        avg_lead_time_hours,
+        p90_lead_time_hours,
+        total_open,
+        total_closed,
+        total_in_progress,
+    })
+}
+
+/// GET /api/velocity/history?weeks=8 — weekly snapshots for charting.
+pub async fn get_velocity_history(dir: &str, weeks: u32) -> Result<Vec<WeeklySnapshot>> {
+    let tasks = list_tasks(dir, None, None).await?;
+    let now = Utc::now().date_naive();
+    let this_week = week_start(now);
+    let weeks = weeks.max(1).min(52); // clamp to reasonable range
+
+    // Bucket tasks by created and closed week
+    let mut created_per_week: std::collections::HashMap<NaiveDate, u64> = std::collections::HashMap::new();
+    let mut closed_per_week: std::collections::HashMap<NaiveDate, u64> = std::collections::HashMap::new();
+
+    for task in &tasks {
+        if let Some(created) = task.created_at.as_deref().and_then(parse_date) {
+            let w = week_start(created);
+            *created_per_week.entry(w).or_insert(0) += 1;
+        }
+        if task.status == "closed" {
+            if let Some(closed) = task.closed_at.as_deref().and_then(parse_date) {
+                let w = week_start(closed);
+                *closed_per_week.entry(w).or_insert(0) += 1;
+            }
+        }
+    }
+
+    // Build weekly snapshots going back `weeks` weeks
+    // We need cumulative totals, so first collect all weeks and sort
+    let mut all_weeks: std::collections::BTreeSet<NaiveDate> = std::collections::BTreeSet::new();
+    all_weeks.extend(created_per_week.keys());
+    all_weeks.extend(closed_per_week.keys());
+    // Ensure we have entries for the requested range
+    for i in 0..weeks {
+        all_weeks.insert(this_week - chrono::Duration::weeks(i as i64));
+    }
+
+    // Compute cumulative totals across all weeks
+    let mut cumulative_created: u64 = 0;
+    let mut cumulative_closed: u64 = 0;
+    let mut snapshots_map: std::collections::BTreeMap<NaiveDate, (u64, u64, u64, u64)> = std::collections::BTreeMap::new();
+
+    for w in &all_weeks {
+        let created = created_per_week.get(w).copied().unwrap_or(0);
+        let closed = closed_per_week.get(w).copied().unwrap_or(0);
+        cumulative_created += created;
+        cumulative_closed += closed;
+        let open_total = cumulative_created.saturating_sub(cumulative_closed);
+        snapshots_map.insert(*w, (created, closed, open_total, cumulative_closed));
+    }
+
+    // Return only the last `weeks` snapshots
+    let cutoff = this_week - chrono::Duration::weeks(weeks as i64);
+    let snapshots: Vec<WeeklySnapshot> = snapshots_map
+        .iter()
+        .filter(|(w, _)| **w > cutoff)
+        .map(|(w, (created, closed, open_total, closed_total))| {
+            WeeklySnapshot {
+                week_start: w.format("%Y-%m-%d").to_string(),
+                created: *created,
+                closed: *closed,
+                net_change: *created as i64 - *closed as i64,
+                open_total: *open_total,
+                in_progress_total: 0, // approximation — we don't have per-week in_progress snapshots
+                closed_total: *closed_total,
+            }
+        })
+        .collect();
+
+    Ok(snapshots)
+}
+
+/// Epic burndown entry: a time-series point for an epic's progress.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EpicBurndownEntry {
+    pub epic_id: String,
+    pub epic_title: String,
+    pub total_children: u64,
+    pub closed_children: u64,
+    pub progress_pct: f64,
+    pub open_children: u64,
+}
+
+/// GET /api/epics/burndown — current burndown state per epic.
+pub async fn get_epics_burndown(dir: &str) -> Result<Vec<EpicBurndownEntry>> {
+    let raw = run_bd(dir, &["epic", "status", "--json"])
+        .await
+        .context("bd epic status failed")?;
+    let arr: Vec<serde_json::Value> = serde_json::from_str(&raw)
+        .context("failed to parse bd epic status output")?;
+
+    let entries: Vec<EpicBurndownEntry> = arr
+        .into_iter()
+        .map(|e| {
+            let total = e["total_children"].as_u64().unwrap_or(0);
+            let closed = e["closed_children"].as_u64().unwrap_or(0);
+            let pct = if total > 0 { closed as f64 / total as f64 * 100.0 } else { 0.0 };
+            EpicBurndownEntry {
+                epic_id: e["epic"]["id"].as_str().unwrap_or("").to_string(),
+                epic_title: e["epic"]["title"].as_str().unwrap_or("").to_string(),
+                total_children: total,
+                closed_children: closed,
+                progress_pct: pct,
+                open_children: total.saturating_sub(closed),
+            }
+        })
+        .collect();
+
+    Ok(entries)
 }
