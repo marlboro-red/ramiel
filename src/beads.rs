@@ -944,3 +944,230 @@ pub async fn get_bottlenecks() -> Result<Vec<Bottleneck>> {
 pub async fn get_critical_path() -> Result<Vec<String>> {
     BeadsClient::current_dir()?.get_critical_path().await
 }
+
+// ── Pure helpers for velocity data (testable without async/bd) ────────────────
+
+/// Parse an ISO 8601 / RFC 3339 timestamp to a `NaiveDate`.
+fn parse_iso_date(s: &str) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|dt| dt.date_naive())
+}
+
+/// Compute lead time in hours between two ISO 8601 timestamps.
+/// Returns `None` if either timestamp fails to parse.
+fn compute_lead_time_hours(created_at: Option<&str>, closed_at: Option<&str>) -> Option<f64> {
+    let created = chrono::DateTime::parse_from_rfc3339(created_at?).ok()?;
+    let closed = chrono::DateTime::parse_from_rfc3339(closed_at?).ok()?;
+    let hours = closed.signed_duration_since(created).num_minutes() as f64 / 60.0;
+    Some(hours.max(0.0))
+}
+
+/// Build daily snapshots by replaying (date, issue_id, status) transitions.
+///
+/// `transitions` is sorted in place. One `DailySnapshot` per day from the
+/// earliest transition date (or `earliest_hint`) through `end_date`.
+fn build_daily_snapshots(
+    transitions: &mut Vec<(chrono::NaiveDate, String, String)>,
+    earliest_hint: Option<chrono::NaiveDate>,
+    end_date: chrono::NaiveDate,
+) -> Vec<DailySnapshot> {
+    transitions.sort_by_key(|(d, _, _)| *d);
+
+    let start = transitions
+        .first()
+        .map(|(d, _, _)| *d)
+        .or(earliest_hint)
+        .unwrap_or(end_date);
+
+    let mut issue_status: HashMap<String, String> = HashMap::new();
+    let mut snapshots: Vec<DailySnapshot> = Vec::new();
+    let mut idx = 0;
+
+    let mut day = start;
+    while day <= end_date {
+        while idx < transitions.len() && transitions[idx].0 <= day {
+            let (_, ref id, ref status) = transitions[idx];
+            issue_status.insert(id.clone(), status.clone());
+            idx += 1;
+        }
+
+        let (mut open, mut closed, mut in_progress) = (0u64, 0u64, 0u64);
+        for status in issue_status.values() {
+            match status.as_str() {
+                "closed" => closed += 1,
+                "in_progress" => in_progress += 1,
+                _ => open += 1,
+            }
+        }
+
+        snapshots.push(DailySnapshot {
+            date: day.format("%Y-%m-%d").to_string(),
+            open,
+            closed,
+            in_progress,
+        });
+
+        day = day.succ_opt().unwrap_or(day);
+        if day == start && snapshots.len() > 1 {
+            break;
+        }
+    }
+
+    snapshots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn test_parse_iso_date_full_timestamp() {
+        assert_eq!(
+            parse_iso_date("2026-03-17T05:53:50Z"),
+            Some(d(2026, 3, 17))
+        );
+    }
+
+    #[test]
+    fn test_parse_iso_date_with_fractional_seconds() {
+        assert_eq!(
+            parse_iso_date("2026-03-17T05:55:27.908Z"),
+            Some(d(2026, 3, 17))
+        );
+    }
+
+    #[test]
+    fn test_parse_iso_date_invalid() {
+        assert_eq!(parse_iso_date("not-a-date"), None);
+    }
+
+    #[test]
+    fn test_compute_lead_time_hours() {
+        let hours = compute_lead_time_hours(
+            Some("2026-03-15T10:00:00Z"),
+            Some("2026-03-17T10:00:00Z"),
+        );
+        assert_eq!(hours, Some(48.0));
+    }
+
+    #[test]
+    fn test_compute_lead_time_hours_partial() {
+        let hours = compute_lead_time_hours(
+            Some("2026-03-17T10:00:00Z"),
+            Some("2026-03-17T11:30:00Z"),
+        );
+        assert_eq!(hours, Some(1.5));
+    }
+
+    #[test]
+    fn test_compute_lead_time_none_on_missing() {
+        assert_eq!(compute_lead_time_hours(None, Some("2026-03-17T10:00:00Z")), None);
+        assert_eq!(compute_lead_time_hours(Some("2026-03-17T10:00:00Z"), None), None);
+    }
+
+    #[test]
+    fn test_compute_lead_time_clamps_negative() {
+        // closed_at before created_at (anomalous data) → clamped to 0
+        let hours = compute_lead_time_hours(
+            Some("2026-03-17T12:00:00Z"),
+            Some("2026-03-17T10:00:00Z"),
+        );
+        assert_eq!(hours, Some(0.0));
+    }
+
+    #[test]
+    fn test_build_daily_snapshots_single_day() {
+        let end = d(2026, 3, 17);
+        let mut transitions = vec![
+            (d(2026, 3, 17), "A".into(), "open".into()),
+            (d(2026, 3, 17), "B".into(), "in_progress".into()),
+        ];
+
+        let snaps = build_daily_snapshots(&mut transitions, None, end);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].date, "2026-03-17");
+        assert_eq!(snaps[0].open, 1);
+        assert_eq!(snaps[0].in_progress, 1);
+        assert_eq!(snaps[0].closed, 0);
+    }
+
+    #[test]
+    fn test_build_daily_snapshots_multi_day() {
+        let end = d(2026, 3, 19);
+        let mut transitions = vec![
+            (d(2026, 3, 17), "A".into(), "open".into()),
+            (d(2026, 3, 17), "B".into(), "open".into()),
+            (d(2026, 3, 18), "A".into(), "in_progress".into()),
+            (d(2026, 3, 19), "A".into(), "closed".into()),
+        ];
+
+        let snaps = build_daily_snapshots(&mut transitions, None, end);
+        assert_eq!(snaps.len(), 3);
+
+        // Day 1: A=open, B=open
+        assert_eq!(snaps[0].open, 2);
+        assert_eq!(snaps[0].in_progress, 0);
+        assert_eq!(snaps[0].closed, 0);
+
+        // Day 2: A=in_progress, B=open
+        assert_eq!(snaps[1].open, 1);
+        assert_eq!(snaps[1].in_progress, 1);
+        assert_eq!(snaps[1].closed, 0);
+
+        // Day 3: A=closed, B=open
+        assert_eq!(snaps[2].open, 1);
+        assert_eq!(snaps[2].in_progress, 0);
+        assert_eq!(snaps[2].closed, 1);
+    }
+
+    #[test]
+    fn test_build_daily_snapshots_empty() {
+        let end = d(2026, 3, 17);
+        let mut transitions = vec![];
+        let snaps = build_daily_snapshots(&mut transitions, None, end);
+        // No transitions → single day with all zeros
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].open, 0);
+    }
+
+    #[test]
+    fn test_build_daily_snapshots_status_categories() {
+        let end = d(2026, 3, 17);
+        let mut transitions = vec![
+            (d(2026, 3, 17), "A".into(), "blocked".into()),
+            (d(2026, 3, 17), "B".into(), "deferred".into()),
+            (d(2026, 3, 17), "C".into(), "closed".into()),
+            (d(2026, 3, 17), "D".into(), "in_progress".into()),
+        ];
+
+        let snaps = build_daily_snapshots(&mut transitions, None, end);
+        assert_eq!(snaps.len(), 1);
+        // blocked + deferred → open bucket
+        assert_eq!(snaps[0].open, 2);
+        assert_eq!(snaps[0].closed, 1);
+        assert_eq!(snaps[0].in_progress, 1);
+    }
+
+    #[test]
+    fn test_build_daily_snapshots_same_issue_transitions() {
+        // Issue transitions multiple times on the same day — last wins
+        let end = d(2026, 3, 17);
+        let mut transitions = vec![
+            (d(2026, 3, 17), "A".into(), "open".into()),
+            (d(2026, 3, 17), "A".into(), "in_progress".into()),
+            (d(2026, 3, 17), "A".into(), "closed".into()),
+        ];
+
+        let snaps = build_daily_snapshots(&mut transitions, None, end);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].closed, 1);
+        assert_eq!(snaps[0].open, 0);
+        assert_eq!(snaps[0].in_progress, 0);
+    }
+}
