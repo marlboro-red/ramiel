@@ -14,6 +14,9 @@ pub struct Task {
     pub owner: Option<String>,
     pub parent: Option<String>,
     pub labels: Option<Vec<String>>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub assignee: Option<String>,
 }
 
 /// Enriched task from bd show --json (returned as 1-element array)
@@ -692,6 +695,34 @@ pub async fn epic_status(dir: &str) -> Result<serde_json::Value> {
         })
     }).collect();
     Ok(serde_json::Value::Array(result))
+}
+
+// ── Stale issues ──────────────────────────────────────────────────────────────
+
+/// List stale issues: open/in_progress tasks not updated within `days` days.
+pub async fn list_stale(dir: &str, days: u64) -> Result<Vec<Task>> {
+    let tasks = list_tasks(dir, None, None).await?;
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(days as i64);
+    let stale: Vec<Task> = tasks
+        .into_iter()
+        .filter(|t| {
+            // Only consider active tasks (not closed/deferred)
+            matches!(t.status.as_str(), "open" | "in_progress" | "blocked")
+        })
+        .filter(|t| {
+            // Check updated_at, fall back to created_at
+            let ts = t.updated_at.as_deref().or(t.created_at.as_deref());
+            match ts {
+                Some(s) => {
+                    chrono::DateTime::parse_from_rfc3339(s)
+                        .map(|dt| dt < cutoff)
+                        .unwrap_or(false)
+                }
+                None => false,
+            }
+        })
+        .collect();
+    Ok(stale)
 }
 
 // ── Critical Path Engine ─────────────────────────────────────────────────────
