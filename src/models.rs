@@ -128,11 +128,12 @@ pub struct LeadTimeSample {
 
 /// Harvested time-series data for velocity analytics
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct VelocityData {
     pub snapshots: Vec<DailySnapshot>,
     pub lead_times: Vec<LeadTimeSample>,
     pub current_stats: DbStats,
+    pub epic_progress: Vec<EpicStatus>,
 }
 
 /// Epic progress from `bd epic status --json`

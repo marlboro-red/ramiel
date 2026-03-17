@@ -533,6 +533,7 @@ impl BeadsClient {
 
         let all_tasks = self.list_all().await?;
         let current_stats = self.stats().await?;
+        let epic_progress = self.epic_status().await.unwrap_or_default();
 
         // (date, issue_id, new_status) — one entry per status transition
         let mut transitions: Vec<(NaiveDate, String, String)> = Vec::new();
@@ -604,6 +605,7 @@ impl BeadsClient {
             snapshots,
             lead_times,
             current_stats,
+            epic_progress,
         })
     }
 
