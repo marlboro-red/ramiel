@@ -702,10 +702,6 @@ pub async fn create_task(
     BeadsClient::current_dir()?.create_task(&params).await
 }
 
-pub async fn bottlenecks() -> Result<Vec<crate::impact::BottleneckEntry>> {
-    BeadsClient::current_dir()?.bottlenecks().await
-}
-
 /// Compute impact scores + critical path set for TUI.
 pub async fn compute_impact_data() -> Result<(HashMap<String, f64>, HashSet<String>)> {
     BeadsClient::current_dir()?.compute_impact_data().await
