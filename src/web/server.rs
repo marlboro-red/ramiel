@@ -89,7 +89,11 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         .route("/bottlenecks", get(get_bottlenecks))
         .route("/critical-path", get(get_critical_path))
         // Stale issues (ramiel-6az)
-        .route("/tasks/stale", get(get_tasks_stale));
+        .route("/tasks/stale", get(get_tasks_stale))
+        // Velocity analytics (ramiel-26d)
+        .route("/velocity", get(get_velocity))
+        .route("/velocity/history", get(get_velocity_history))
+        .route("/epics/burndown", get(get_epics_burndown));
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -659,6 +663,41 @@ async fn get_tasks_stale(
     let days = params.days.unwrap_or(7);
     match bd::list_stale(state.dir.as_str(), days).await {
         Ok(tasks) => (StatusCode::OK, Json(serde_json::to_value(tasks).unwrap())).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+// ── Velocity analytics handlers (ramiel-26d) ─────────────────────────────────
+
+/// GET /api/velocity — aggregate velocity metrics (throughput, trend, lead times)
+async fn get_velocity(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::get_velocity_metrics(state.dir.as_str()).await {
+        Ok(v) => (StatusCode::OK, Json(serde_json::to_value(v).unwrap())).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct VelocityHistoryQuery {
+    pub weeks: Option<u32>,
+}
+
+/// GET /api/velocity/history?weeks=8 — weekly snapshots for charting
+async fn get_velocity_history(
+    State(state): State<AppState>,
+    Query(params): Query<VelocityHistoryQuery>,
+) -> impl IntoResponse {
+    let weeks = params.weeks.unwrap_or(8);
+    match bd::get_velocity_history(state.dir.as_str(), weeks).await {
+        Ok(v) => (StatusCode::OK, Json(serde_json::to_value(v).unwrap())).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+/// GET /api/epics/burndown — per-epic burndown data
+async fn get_epics_burndown(State(state): State<AppState>) -> impl IntoResponse {
+    match bd::get_epics_burndown(state.dir.as_str()).await {
+        Ok(v) => (StatusCode::OK, Json(serde_json::to_value(v).unwrap())).into_response(),
         Err(e) => internal_error(e).into_response(),
     }
 }
