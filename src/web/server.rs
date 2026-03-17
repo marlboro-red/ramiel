@@ -87,7 +87,9 @@ pub async fn run(port: u16, dir: String) -> anyhow::Result<()> {
         // Critical path engine (ramiel-7ml)
         .route("/tasks/ranked", get(get_tasks_ranked))
         .route("/bottlenecks", get(get_bottlenecks))
-        .route("/critical-path", get(get_critical_path));
+        .route("/critical-path", get(get_critical_path))
+        // Stale issues (ramiel-6az)
+        .route("/tasks/stale", get(get_tasks_stale));
 
     let app = Router::new()
         .route("/ws", get(ws_handler))
@@ -638,6 +640,25 @@ async fn get_bottlenecks(State(state): State<AppState>) -> impl IntoResponse {
 async fn get_critical_path(State(state): State<AppState>) -> impl IntoResponse {
     match bd::get_critical_path(state.dir.as_str()).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => internal_error(e).into_response(),
+    }
+}
+
+// ── Stale issues handler (ramiel-6az) ────────────────────────────────────────
+
+#[derive(Deserialize)]
+pub struct StaleQuery {
+    pub days: Option<u64>,
+}
+
+/// GET /api/tasks/stale?days=7 — tasks not updated within N days (default 7)
+async fn get_tasks_stale(
+    State(state): State<AppState>,
+    Query(params): Query<StaleQuery>,
+) -> impl IntoResponse {
+    let days = params.days.unwrap_or(7);
+    match bd::list_stale(state.dir.as_str(), days).await {
+        Ok(tasks) => (StatusCode::OK, Json(serde_json::to_value(tasks).unwrap())).into_response(),
         Err(e) => internal_error(e).into_response(),
     }
 }
