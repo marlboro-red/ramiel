@@ -71,9 +71,14 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         // Sort indicator (only if non-default)
         if app.sort_field != crate::app::SortField::Priority || !app.sort_ascending {
             let sort_dir = if app.sort_ascending { "▲" } else { "▼" };
+            let sort_style = if app.sort_field == crate::app::SortField::Impact {
+                default_style().fg(NERV_ORANGE).add_modifier(Modifier::BOLD)
+            } else {
+                steel_style()
+            };
             filter_parts.push(Span::styled(
                 format!(" sort:{}{}", app.sort_field.label().to_lowercase(), sort_dir),
-                steel_style(),
+                sort_style,
             ));
         }
     }

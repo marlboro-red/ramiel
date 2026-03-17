@@ -80,6 +80,7 @@ const ALL_FILTERS: [ViewFilter; FILTER_COUNT] = [
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
 pub enum SortField {
     Priority,
+    Impact,
     Created,
     Updated,
     Title,
@@ -89,7 +90,8 @@ pub enum SortField {
 impl SortField {
     pub fn next(self) -> Self {
         match self {
-            Self::Priority => Self::Created,
+            Self::Priority => Self::Impact,
+            Self::Impact => Self::Created,
             Self::Created => Self::Updated,
             Self::Updated => Self::Title,
             Self::Title => Self::Id,
@@ -100,6 +102,7 @@ impl SortField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Priority => "PRI",
+            Self::Impact => "IMP",
             Self::Created => "CRE",
             Self::Updated => "UPD",
             Self::Title => "TTL",
@@ -681,6 +684,8 @@ pub enum AppEvent {
     ReopenFailed(String),
     // bdview-cb9: presets
     PresetsLoaded(Vec<FilterPreset>),
+    // ramiel-7ml: critical path engine
+    ImpactDataLoaded(HashMap<String, f64>, HashSet<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -771,6 +776,10 @@ pub struct App {
     pub show_preset_picker: bool,
     pub preset_picker_idx: usize,
 
+    // Critical path engine data
+    pub impact_scores: HashMap<String, f64>,
+    pub critical_path_set: HashSet<String>,
+
     // Channels
     pub tx: mpsc::Sender<AppEvent>,
     pub rx: mpsc::Receiver<AppEvent>,
@@ -822,6 +831,8 @@ impl App {
             preset_input: None,
             show_preset_picker: false,
             preset_picker_idx: 0,
+            impact_scores: HashMap::new(),
+            critical_path_set: HashSet::new(),
             tx,
             rx,
         }
@@ -841,7 +852,7 @@ impl App {
     }
 
     /// Recompute visible_cache from raw_cache applying all active filters and sort.
-    fn recompute_visible(&mut self) {
+    pub fn recompute_visible(&mut self) {
         let raw: Vec<Task> = self.raw_cache[self.filter.index()]
             .as_deref()
             .unwrap_or(&[])
@@ -896,12 +907,18 @@ impl App {
             true
         }).collect();
 
+        let impact_scores = &self.impact_scores;
         visible.sort_by(|a, b| {
             let ord = match sort_field {
                 SortField::Priority => {
                     let pa = a.priority.unwrap_or(999);
                     let pb = b.priority.unwrap_or(999);
                     pa.cmp(&pb)
+                }
+                SortField::Impact => {
+                    let sa = impact_scores.get(&a.id).copied().unwrap_or(0.0);
+                    let sb = impact_scores.get(&b.id).copied().unwrap_or(0.0);
+                    sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
                 }
                 SortField::Created => a.created_at.as_deref().unwrap_or("")
                     .cmp(b.created_at.as_deref().unwrap_or("")),
@@ -1016,6 +1033,16 @@ impl App {
         } else {
             &task.status
         }
+    }
+
+    /// Get the impact score for a task (0.0 if not computed yet).
+    pub fn impact_score(&self, task_id: &str) -> f64 {
+        self.impact_scores.get(task_id).copied().unwrap_or(0.0)
+    }
+
+    /// Check if a task is on the critical path.
+    pub fn is_on_critical_path(&self, task_id: &str) -> bool {
+        self.critical_path_set.contains(task_id)
     }
 
     pub fn move_down(&mut self) {
@@ -1253,6 +1280,7 @@ impl App {
             overdue_only: self.overdue_only,
             sort_field: match self.sort_field {
                 SortField::Priority => "priority".to_string(),
+                SortField::Impact => "impact".to_string(),
                 SortField::Created => "created".to_string(),
                 SortField::Updated => "updated".to_string(),
                 SortField::Title => "title".to_string(),
@@ -1284,6 +1312,7 @@ impl App {
         self.my_tasks = preset.my_tasks;
         self.overdue_only = preset.overdue_only;
         self.sort_field = match preset.sort_field.as_str() {
+            "impact" => SortField::Impact,
             "created" => SortField::Created,
             "updated" => SortField::Updated,
             "title" => SortField::Title,
@@ -1772,6 +1801,16 @@ impl App {
 
         // Refresh label cache on explicit refresh
         self.fetch_all_labels();
+
+        // Refresh impact scores and critical path
+        {
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                if let Ok((scores, cp_set)) = crate::beads::compute_impact_data().await {
+                    let _ = tx.send(AppEvent::ImpactDataLoaded(scores, cp_set)).await;
+                }
+            });
+        }
     }
 
     pub fn fetch_detail(&mut self, id: String) {
@@ -2163,6 +2202,14 @@ impl App {
             }
             AppEvent::PresetsLoaded(presets) => {
                 self.presets = presets;
+            }
+            AppEvent::ImpactDataLoaded(scores, cp_set) => {
+                self.impact_scores = scores;
+                self.critical_path_set = cp_set;
+                // Re-sort if currently using impact sort
+                if self.sort_field == SortField::Impact {
+                    self.recompute_visible();
+                }
             }
             AppEvent::TaskUpdated(id) => {
                 self.mode = AppMode::Browsing;
