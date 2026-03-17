@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Comment, HistoryEntry, Task, TaskDetail, TimelineEntry};
+use crate::models::{Comment, HistoryEntry, StaleTask, Task, TaskDetail, TimelineEntry, TriageSuggestion};
 
 pub const ISSUE_TYPES: &[&str] = &["task", "bug", "feature", "chore", "epic", "decision"];
 pub const PRIORITIES: &[&str] = &["P0", "P1", "P2", "P3", "P4"];
@@ -38,6 +38,7 @@ pub enum ViewFilter {
     InProgress,
     Blocked,
     All,
+    Stale,
 }
 
 impl ViewFilter {
@@ -46,7 +47,8 @@ impl ViewFilter {
             Self::Ready => Self::InProgress,
             Self::InProgress => Self::Blocked,
             Self::Blocked => Self::All,
-            Self::All => Self::Ready,
+            Self::All => Self::Stale,
+            Self::Stale => Self::Ready,
         }
     }
 
@@ -56,6 +58,7 @@ impl ViewFilter {
             Self::InProgress => "PROG",
             Self::Blocked => "BLOCKED",
             Self::All => "ALL",
+            Self::Stale => "STALE",
         }
     }
 
@@ -65,16 +68,18 @@ impl ViewFilter {
             Self::InProgress => 1,
             Self::Blocked => 2,
             Self::All => 3,
+            Self::Stale => 4,
         }
     }
 }
 
-const FILTER_COUNT: usize = 4;
+const FILTER_COUNT: usize = 5;
 const ALL_FILTERS: [ViewFilter; FILTER_COUNT] = [
     ViewFilter::Ready,
     ViewFilter::InProgress,
     ViewFilter::Blocked,
     ViewFilter::All,
+    ViewFilter::Stale,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy)]
@@ -686,6 +691,8 @@ pub enum AppEvent {
     PresetsLoaded(Vec<FilterPreset>),
     // ramiel-7ml: critical path engine
     ImpactDataLoaded(HashMap<String, f64>, HashSet<String>),
+    // ramiel-pjd.2: stale issue detection
+    StaleDataLoaded(Vec<StaleTask>, Vec<TriageSuggestion>),
 }
 
 #[derive(Debug, Clone)]
@@ -780,6 +787,11 @@ pub struct App {
     pub impact_scores: HashMap<String, f64>,
     pub critical_path_set: HashSet<String>,
 
+    // Stale issue data (ramiel-pjd.2)
+    pub stale_tasks: HashMap<String, StaleTask>,
+    pub triage_suggestions: HashMap<String, TriageSuggestion>,
+    pub show_triage_nudge: bool,
+
     // Channels
     pub tx: mpsc::Sender<AppEvent>,
     pub rx: mpsc::Receiver<AppEvent>,
@@ -833,6 +845,9 @@ impl App {
             preset_picker_idx: 0,
             impact_scores: HashMap::new(),
             critical_path_set: HashSet::new(),
+            stale_tasks: HashMap::new(),
+            triage_suggestions: HashMap::new(),
+            show_triage_nudge: false,
             tx,
             rx,
         }
@@ -1054,6 +1069,7 @@ impl App {
             self.selected_idx += 1;
             self.detail = None;
             self.detail_scroll = 0;
+            self.update_triage_nudge();
         }
     }
 
@@ -1062,6 +1078,7 @@ impl App {
             self.selected_idx -= 1;
             self.detail = None;
             self.detail_scroll = 0;
+            self.update_triage_nudge();
         }
     }
 
@@ -1070,6 +1087,7 @@ impl App {
             self.selected_idx = 0;
             self.detail = None;
             self.detail_scroll = 0;
+            self.update_triage_nudge();
         }
     }
 
@@ -1081,6 +1099,7 @@ impl App {
                 self.selected_idx = last;
                 self.detail = None;
                 self.detail_scroll = 0;
+                self.update_triage_nudge();
             }
         }
     }
@@ -1109,6 +1128,7 @@ impl App {
             let id = task.id.clone();
             self.fetch_detail(id);
         }
+        self.update_triage_nudge();
     }
 
     pub fn cycle_sort(&mut self) {
@@ -1158,6 +1178,32 @@ impl App {
         self.sort_ascending = true;
         self.active_preset = None;
         self.recompute_visible();
+    }
+
+    /// Get stale info for a task, if any.
+    pub fn stale_info(&self, task_id: &str) -> Option<&StaleTask> {
+        self.stale_tasks.get(task_id)
+    }
+
+    /// Get triage suggestion for a task, if any.
+    pub fn triage_suggestion(&self, task_id: &str) -> Option<&TriageSuggestion> {
+        self.triage_suggestions.get(task_id)
+    }
+
+    /// Number of stale tasks.
+    pub fn stale_count(&self) -> usize {
+        self.stale_tasks.len()
+    }
+
+    /// Dismiss the triage nudge overlay for the current task.
+    pub fn dismiss_triage_nudge(&mut self) {
+        self.show_triage_nudge = false;
+    }
+
+    /// Auto-show triage nudge if the currently selected task is stale.
+    pub fn update_triage_nudge(&mut self) {
+        self.show_triage_nudge = self.selected_task()
+            .map_or(false, |t| self.stale_tasks.contains_key(&t.id));
     }
 
     pub fn has_active_filters(&self) -> bool {
@@ -1270,6 +1316,7 @@ impl App {
                 ViewFilter::InProgress => "in_progress".to_string(),
                 ViewFilter::Blocked => "blocked".to_string(),
                 ViewFilter::All => "all".to_string(),
+                ViewFilter::Stale => "stale".to_string(),
             },
             priority_filter: self.priority_filter.map(|pf| match pf {
                 PriorityFilter::Exact(p) => p.to_string(),
@@ -1787,6 +1834,10 @@ impl App {
                     ViewFilter::InProgress => crate::beads::list_in_progress().await,
                     ViewFilter::Blocked => crate::beads::list_blocked().await,
                     ViewFilter::All => crate::beads::list_all().await,
+                    ViewFilter::Stale => {
+                        // Stale filter is populated via StaleDataLoaded event
+                        Ok(Vec::new())
+                    }
                 };
                 match result {
                     Ok(tasks) => {
@@ -1809,6 +1860,17 @@ impl App {
                 if let Ok((scores, cp_set)) = crate::beads::compute_impact_data().await {
                     let _ = tx.send(AppEvent::ImpactDataLoaded(scores, cp_set)).await;
                 }
+            });
+        }
+
+        // Fetch stale tasks and triage suggestions (ramiel-pjd.2)
+        {
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                let client = crate::beads::BeadsClient::current_dir().unwrap();
+                let stale = client.list_stale(7).await.unwrap_or_default();
+                let suggestions = client.get_triage_suggestions().await.unwrap_or_default();
+                let _ = tx.send(AppEvent::StaleDataLoaded(stale, suggestions)).await;
             });
         }
     }
@@ -2208,6 +2270,28 @@ impl App {
                 self.critical_path_set = cp_set;
                 // Re-sort if currently using impact sort
                 if self.sort_field == SortField::Impact {
+                    self.recompute_visible();
+                }
+            }
+            AppEvent::StaleDataLoaded(stale_list, suggestions) => {
+                // Build stale tasks as Task objects for the STALE filter view
+                let stale_as_tasks: Vec<Task> = stale_list.iter().map(|s| Task {
+                    id: s.id.clone(),
+                    title: s.title.clone(),
+                    status: s.status.clone(),
+                    priority: s.priority,
+                    issue_type: s.issue_type.clone(),
+                    owner: s.owner.clone(),
+                    parent: None,
+                    labels: None,
+                    due: None,
+                    created_at: None,
+                    updated_at: Some(s.last_activity_date.clone()),
+                }).collect();
+                self.raw_cache[ViewFilter::Stale.index()] = Some(stale_as_tasks);
+                self.stale_tasks = stale_list.into_iter().map(|s| (s.id.clone(), s)).collect();
+                self.triage_suggestions = suggestions.into_iter().map(|s| (s.task_id.clone(), s)).collect();
+                if self.filter == ViewFilter::Stale {
                     self.recompute_visible();
                 }
             }

@@ -30,8 +30,16 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     let left = Span::styled(" RAMIEL", title_style().add_modifier(Modifier::BOLD));
     let left_len = " RAMIEL".len();
 
-    // Right: status — tasks — time
-    let right_str = format!("{} ─ {} tasks ─ {} ", ready_str, count_str, time_str);
+    // Stale count for status area
+    let stale_count = app.stale_count();
+    let stale_str = if stale_count > 0 {
+        format!(" ─ {} stale", stale_count)
+    } else {
+        String::new()
+    };
+
+    // Right: status — tasks — stale — time
+    let right_str = format!("{} ─ {} tasks{} ─ {} ", ready_str, count_str, stale_str, time_str);
     let right_len = right_str.len();
 
     // Filter badges (middle)

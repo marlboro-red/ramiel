@@ -7,6 +7,7 @@ use ratatui::{
 };
 
 use crate::app::{App, Focus, SortField};
+use crate::models::StaleSeverity;
 use super::theme::*;
 
 /// Strip the common project prefix from an ID (e.g. "ramiel-ckk" → "ckk").
@@ -82,6 +83,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             // Critical path / impact indicators
             let on_cp = app.is_on_critical_path(&task.id);
             let impact = app.impact_score(&task.id);
+            let stale_info = app.stale_info(&task.id);
 
             let cp_marker = if on_cp { "*" } else { " " };
 
@@ -147,6 +149,24 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                 ));
             }
 
+            // Staleness badge: dim clock for warning, yellow for stale, red for abandoned
+            let stale_badge: Option<(String, ratatui::style::Style)> = stale_info.map(|s| {
+                match s.severity {
+                    StaleSeverity::Warning => (
+                        format!("{}d", s.staleness_days),
+                        dim_style(),
+                    ),
+                    StaleSeverity::Stale => (
+                        format!("{}d", s.staleness_days),
+                        default_style().fg(NERV_SOFT_AMBER),
+                    ),
+                    StaleSeverity::Abandoned => (
+                        format!("{}d", s.staleness_days),
+                        default_style().fg(NERV_SOFT_RED).add_modifier(Modifier::BOLD),
+                    ),
+                }
+            });
+
             spans.extend([
                 Span::styled(short.to_string(), default_style().add_modifier(Modifier::BOLD)),
                 Span::raw("  "),
@@ -156,6 +176,10 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
                     dim_style(),
                 ),
             ]);
+
+            if let Some((badge_text, badge_style)) = stale_badge {
+                spans.push(Span::styled(format!("{} ", badge_text), badge_style));
+            }
 
             ListItem::new(Line::from(spans))
         })
