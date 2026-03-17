@@ -118,7 +118,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         let hint = match app.view_mode {
             ViewMode::Comments => " j/k↕  Tab⇄  a:ADD  C:timeline  R:refresh  /:search  g/G:top/bot  n:new  q:quit",
             ViewMode::Timeline => " j/k↕  Tab⇄  C:detail  R:refresh  /:search  g/G:top/bot  n:new  q:quit",
-            _ => " ↑↓ navigate  space expand  tab focus  / search  f filter  s sort  v graph  r refresh  c claim  x close  e edit  n new  q quit",
+            ViewMode::Velocity => " j/k↕  Tab⇄  V:detail  R:refresh  /:search  g/G:top/bot  n:new  q:quit",
+            _ => " ↑↓ navigate  space expand  tab focus  / search  f filter  s sort  v graph  V velocity  r refresh  c claim  x close  e edit  n new  q quit",
         };
         (Line::from(Span::styled(hint, dim_style())), border_style())
     };

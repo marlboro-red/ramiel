@@ -8,7 +8,7 @@ use crate::critical_path::{self, Bottleneck, DepGraph, TaskNode};
 use crate::models::{
     CloseResult, Comment, CreateParams, DailySnapshot, DbStats, Direction, EpicStatus,
     HistoryEntry, LeadTimeSample, ListFilters, RankedTask, StaleSeverity, StaleTask, Task,
-    TaskDetail, TriageAction, TriageSuggestion, UpdateParams, VelocityData,
+    TaskDetail, TriageAction, TriageSuggestion, UpdateParams, VelocityData, VelocityMetrics,
 };
 
 // ── BeadsClient ───────────────────────────────────────────────────────────────
@@ -833,6 +833,7 @@ impl BeadsClient {
         let (path, _) = critical_path::compute_critical_path(&graph);
         Ok(path)
     }
+
 }
 
 // ── Free-function shims for TUI backward compatibility ────────────────────────
@@ -945,6 +946,10 @@ pub async fn get_bottlenecks() -> Result<Vec<Bottleneck>> {
 
 pub async fn get_critical_path() -> Result<Vec<String>> {
     BeadsClient::current_dir()?.get_critical_path().await
+}
+
+pub async fn get_epic_status() -> Result<Vec<EpicStatus>> {
+    BeadsClient::current_dir()?.epic_status().await
 }
 
 // ── Pure helpers for velocity data (testable without async/bd) ────────────────
@@ -1171,5 +1176,85 @@ mod tests {
         assert_eq!(snaps[0].closed, 1);
         assert_eq!(snaps[0].open, 0);
         assert_eq!(snaps[0].in_progress, 0);
+    }
+}
+
+/// Compute velocity metrics from harvested data.
+pub fn compute_velocity_metrics(data: &VelocityData) -> VelocityMetrics {
+    use chrono::{NaiveDate, Utc};
+
+    let today = Utc::now().date_naive();
+
+    // Group daily snapshots into weekly buckets (last 8 weeks)
+    let mut weekly_throughput: Vec<u64> = Vec::new();
+    let mut weekly_backlog_delta: Vec<i64> = Vec::new();
+
+    for week_idx in (0..8).rev() {
+        let week_end = today - chrono::Duration::days(week_idx * 7);
+        let week_start = week_end - chrono::Duration::days(7);
+
+        // Find snapshot at week_start and week_end
+        let snap_start = data.snapshots.iter().rev().find(|s| {
+            NaiveDate::parse_from_str(&s.date, "%Y-%m-%d")
+                .map_or(false, |d| d <= week_start)
+        });
+        let snap_end = data.snapshots.iter().rev().find(|s| {
+            NaiveDate::parse_from_str(&s.date, "%Y-%m-%d")
+                .map_or(false, |d| d <= week_end)
+        });
+
+        match (snap_start, snap_end) {
+            (Some(s), Some(e)) => {
+                let closed_delta = e.closed.saturating_sub(s.closed);
+                weekly_throughput.push(closed_delta);
+
+                let total_start = s.open + s.in_progress;
+                let total_end = e.open + e.in_progress;
+                weekly_backlog_delta.push(total_end as i64 - total_start as i64);
+            }
+            (None, Some(e)) => {
+                weekly_throughput.push(e.closed);
+                weekly_backlog_delta.push(0);
+            }
+            _ => {
+                weekly_throughput.push(0);
+                weekly_backlog_delta.push(0);
+            }
+        }
+    }
+
+    // Lead time stats (all samples)
+    let mut lead_hours: Vec<f64> = data.lead_times.iter().map(|lt| lt.lead_time_hours).collect();
+    lead_hours.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+    let avg_lead_time_hours = if lead_hours.is_empty() {
+        0.0
+    } else {
+        lead_hours.iter().sum::<f64>() / lead_hours.len() as f64
+    };
+
+    let p90_lead_time_hours = if lead_hours.is_empty() {
+        0.0
+    } else {
+        let idx = ((lead_hours.len() as f64) * 0.9).ceil() as usize;
+        lead_hours[idx.min(lead_hours.len() - 1)]
+    };
+
+    // Throughput trend: compare last 4 weeks vs prior 4 weeks
+    let recent_4: u64 = weekly_throughput.iter().rev().take(4).sum();
+    let prior_4: u64 = weekly_throughput.iter().rev().skip(4).take(4).sum();
+    let throughput_trending_up = recent_4 > prior_4;
+
+    // Backlog trend: net delta over last 4 weeks
+    let recent_backlog: i64 = weekly_backlog_delta.iter().rev().take(4).sum();
+    let backlog_growing = recent_backlog > 0;
+
+    VelocityMetrics {
+        weekly_throughput,
+        weekly_backlog_delta,
+        avg_lead_time_hours,
+        p90_lead_time_hours,
+        throughput_trending_up,
+        backlog_growing,
     }
 }

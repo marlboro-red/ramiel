@@ -588,6 +588,9 @@ async fn main() -> Result<()> {
                         KeyCode::Char('v') => {
                             app.toggle_view();
                         }
+                        KeyCode::Char('V') => {
+                            app.toggle_velocity();
+                        }
                         KeyCode::Char('C') => {
                             app.message = None;
                             app.toggle_comments();
