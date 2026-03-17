@@ -136,6 +136,26 @@ pub struct VelocityData {
     pub epic_progress: Vec<EpicStatus>,
 }
 
+/// Computed velocity metrics for TUI display
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default)]
+pub struct VelocityMetrics {
+    /// Closed issues per week for the last 8 weeks (oldest first)
+    pub weekly_throughput: Vec<u64>,
+    /// 4-week rolling average throughput
+    pub throughput_avg: f64,
+    /// Net backlog change over last 4 weeks (created - closed)
+    pub backlog_delta: i64,
+    /// Mean lead time in hours
+    pub avg_lead_time_hours: f64,
+    /// P90 lead time in hours
+    pub p90_lead_time_hours: f64,
+    /// Previous 4-week average lead time (for trend)
+    pub prev_avg_lead_time_hours: f64,
+    /// Epic burndown: (id, title, progress_pct)
+    pub epic_burndown: Vec<(String, String, f64)>,
+}
+
 /// Epic progress from `bd epic status --json`
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize, Debug, Clone)]

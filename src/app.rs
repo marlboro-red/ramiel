@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Comment, HistoryEntry, Task, TaskDetail, TimelineEntry};
+use crate::models::{Comment, HistoryEntry, Task, TaskDetail, TimelineEntry, VelocityMetrics};
 
 pub const ISSUE_TYPES: &[&str] = &["task", "bug", "feature", "chore", "epic", "decision"];
 pub const PRIORITIES: &[&str] = &["P0", "P1", "P2", "P3", "P4"];
@@ -30,6 +30,7 @@ pub enum ViewMode {
     Graph,
     Comments,
     Timeline,
+    Velocity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Copy, Hash)]
@@ -686,6 +687,8 @@ pub enum AppEvent {
     PresetsLoaded(Vec<FilterPreset>),
     // ramiel-7ml: critical path engine
     ImpactDataLoaded(HashMap<String, f64>, HashSet<String>),
+    // ramiel-tw4.3: velocity metrics
+    VelocityLoaded(Box<VelocityMetrics>),
 }
 
 #[derive(Debug, Clone)]
@@ -780,6 +783,9 @@ pub struct App {
     pub impact_scores: HashMap<String, f64>,
     pub critical_path_set: HashSet<String>,
 
+    // Velocity metrics (ramiel-tw4.3)
+    pub velocity_metrics: Option<Box<VelocityMetrics>>,
+
     // Channels
     pub tx: mpsc::Sender<AppEvent>,
     pub rx: mpsc::Receiver<AppEvent>,
@@ -833,6 +839,7 @@ impl App {
             preset_picker_idx: 0,
             impact_scores: HashMap::new(),
             critical_path_set: HashSet::new(),
+            velocity_metrics: None,
             tx,
             rx,
         }
@@ -1181,10 +1188,14 @@ impl App {
     pub fn toggle_view(&mut self) {
         self.view_mode = match self.view_mode {
             ViewMode::Detail => ViewMode::Graph,
-            ViewMode::Graph => ViewMode::Detail,
+            ViewMode::Graph => ViewMode::Velocity,
+            ViewMode::Velocity => ViewMode::Detail,
             ViewMode::Comments | ViewMode::Timeline => ViewMode::Detail,
         };
         self.detail_scroll = 0;
+        if self.view_mode == ViewMode::Velocity {
+            self.fetch_velocity();
+        }
     }
 
     /// Cycle: Detail/Graph → Comments → Timeline → Detail
@@ -1422,6 +1433,25 @@ impl App {
                     let _ = tx.send(AppEvent::TimelineLoaded(id, entries)).await;
                 }
                 (Err(e), _) | (_, Err(e)) => {
+                    let _ = tx.send(AppEvent::Error(e.to_string())).await;
+                }
+            }
+        });
+    }
+
+    // ── Velocity ──────────────────────────────────────────────────────────────
+
+    pub fn fetch_velocity(&mut self) {
+        if self.velocity_metrics.is_some() {
+            return;
+        }
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            match crate::beads::compute_velocity_metrics().await {
+                Ok(metrics) => {
+                    let _ = tx.send(AppEvent::VelocityLoaded(Box::new(metrics))).await;
+                }
+                Err(e) => {
                     let _ = tx.send(AppEvent::Error(e.to_string())).await;
                 }
             }
@@ -1778,6 +1808,7 @@ impl App {
         self.detail_cache.clear();
         self.comments_cache.clear();
         self.timeline_cache.clear();
+        self.velocity_metrics = None;
 
         for &filter in &ALL_FILTERS {
             let tx = self.tx.clone();
@@ -2210,6 +2241,9 @@ impl App {
                 if self.sort_field == SortField::Impact {
                     self.recompute_visible();
                 }
+            }
+            AppEvent::VelocityLoaded(metrics) => {
+                self.velocity_metrics = Some(metrics);
             }
             AppEvent::TaskUpdated(id) => {
                 self.mode = AppMode::Browsing;

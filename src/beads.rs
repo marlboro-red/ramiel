@@ -8,7 +8,7 @@ use crate::critical_path::{self, Bottleneck, DepGraph, TaskNode};
 use crate::models::{
     CloseResult, Comment, CreateParams, DailySnapshot, DbStats, Direction, EpicStatus,
     HistoryEntry, LeadTimeSample, ListFilters, RankedTask, StaleSeverity, StaleTask, Task,
-    TaskDetail, TriageAction, TriageSuggestion, UpdateParams, VelocityData,
+    TaskDetail, TriageAction, TriageSuggestion, UpdateParams, VelocityData, VelocityMetrics,
 };
 
 // ── BeadsClient ───────────────────────────────────────────────────────────────
@@ -609,6 +609,103 @@ impl BeadsClient {
         })
     }
 
+    /// Harvest velocity data and compute display-ready metrics.
+    pub async fn compute_velocity_metrics(&self) -> Result<VelocityMetrics> {
+        use chrono::{NaiveDate, Utc};
+
+        let data = self.harvest_velocity_data().await?;
+        let today = Utc::now().date_naive();
+
+        // Group snapshots by ISO week to get closed-per-week for last 8 weeks
+        let mut closed_per_week: std::collections::BTreeMap<NaiveDate, u64> =
+            std::collections::BTreeMap::new();
+        let mut created_per_week: std::collections::BTreeMap<NaiveDate, u64> =
+            std::collections::BTreeMap::new();
+
+        // Walk daily snapshots and bucket by week-start (Monday)
+        let mut prev_closed: u64 = 0;
+        let mut prev_open: u64 = 0;
+        for snap in &data.snapshots {
+            if let Ok(d) = NaiveDate::parse_from_str(&snap.date, "%Y-%m-%d") {
+                let ws = week_start_naive(d);
+                // Closed delta for this day
+                if snap.closed > prev_closed {
+                    *closed_per_week.entry(ws).or_insert(0) += snap.closed - prev_closed;
+                }
+                // Created delta ~ open + closed growth
+                let total_now = snap.open + snap.in_progress + snap.closed;
+                let total_prev = prev_open + prev_closed;
+                if total_now > total_prev {
+                    *created_per_week.entry(ws).or_insert(0) += total_now - total_prev;
+                }
+                prev_closed = snap.closed;
+                prev_open = snap.open + snap.in_progress;
+            }
+        }
+
+        // Build weekly_throughput: last 8 weeks (oldest first)
+        let this_week = week_start_naive(today);
+        let mut weekly_throughput: Vec<u64> = Vec::with_capacity(8);
+        for i in (1..=8).rev() {
+            let w = this_week - chrono::Duration::weeks(i);
+            weekly_throughput.push(closed_per_week.get(&w).copied().unwrap_or(0));
+        }
+
+        // 4-week rolling average
+        let recent_4: u64 = weekly_throughput.iter().rev().take(4).sum();
+        let throughput_avg = recent_4 as f64 / 4.0;
+
+        // Backlog delta: net change over last 4 weeks
+        let mut backlog_delta: i64 = 0;
+        for i in 1..=4 {
+            let w = this_week - chrono::Duration::weeks(i);
+            let created = created_per_week.get(&w).copied().unwrap_or(0) as i64;
+            let closed = closed_per_week.get(&w).copied().unwrap_or(0) as i64;
+            backlog_delta += created - closed;
+        }
+
+        // Lead time stats (all samples)
+        let mut lt_hours: Vec<f64> = data.lead_times.iter().map(|s| s.lead_time_hours).collect();
+        lt_hours.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+        let avg_lead_time_hours = if lt_hours.is_empty() {
+            0.0
+        } else {
+            lt_hours.iter().sum::<f64>() / lt_hours.len() as f64
+        };
+        let p90_lead_time_hours = if lt_hours.is_empty() {
+            0.0
+        } else {
+            let idx = ((lt_hours.len() as f64 * 0.9).ceil() as usize).min(lt_hours.len()) - 1;
+            lt_hours[idx]
+        };
+
+        // Prev period lead time (for trend arrow) — split samples at midpoint
+        let mid = lt_hours.len() / 2;
+        let prev_avg_lead_time_hours = if mid == 0 {
+            avg_lead_time_hours
+        } else {
+            lt_hours[..mid].iter().sum::<f64>() / mid as f64
+        };
+
+        // Epic burndown
+        let epic_burndown: Vec<(String, String, f64)> = data
+            .epic_progress
+            .iter()
+            .map(|e| (e.id.clone(), e.title.clone(), e.progress_pct))
+            .collect();
+
+        Ok(VelocityMetrics {
+            weekly_throughput,
+            throughput_avg,
+            backlog_delta,
+            avg_lead_time_hours,
+            p90_lead_time_hours,
+            prev_avg_lead_time_hours,
+            epic_burndown,
+        })
+    }
+
     // ── User ──────────────────────────────────────────────────────────────────
 
     /// Return the current user identity (bd config → git config fallback).
@@ -888,6 +985,10 @@ pub async fn harvest_velocity_data() -> Result<VelocityData> {
     BeadsClient::current_dir()?.harvest_velocity_data().await
 }
 
+pub async fn compute_velocity_metrics() -> Result<VelocityMetrics> {
+    BeadsClient::current_dir()?.compute_velocity_metrics().await
+}
+
 pub async fn get_detail(id: &str) -> Result<TaskDetail> {
     BeadsClient::current_dir()?.get_detail(id).await
 }
@@ -948,6 +1049,12 @@ pub async fn get_critical_path() -> Result<Vec<String>> {
 }
 
 // ── Pure helpers for velocity data (testable without async/bd) ────────────────
+
+/// Return the Monday of the ISO week containing `d`.
+fn week_start_naive(d: chrono::NaiveDate) -> chrono::NaiveDate {
+    use chrono::Datelike;
+    d - chrono::Duration::days(d.weekday().num_days_from_monday() as i64)
+}
 
 /// Parse an ISO 8601 / RFC 3339 timestamp to a `NaiveDate`.
 fn parse_iso_date(s: &str) -> Option<chrono::NaiveDate> {
