@@ -106,6 +106,35 @@ pub struct DbStats {
     pub closed: u64,
 }
 
+/// A snapshot of issue counts for a single date (backlog tracking)
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct DailySnapshot {
+    pub date: String, // YYYY-MM-DD
+    pub open: u64,
+    pub closed: u64,
+    pub in_progress: u64,
+}
+
+/// Lead time measurement for a single closed issue
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct LeadTimeSample {
+    pub issue_id: String,
+    pub created_at: String,
+    pub closed_at: String,
+    pub lead_time_hours: f64,
+}
+
+/// Harvested time-series data for velocity analytics
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct VelocityData {
+    pub snapshots: Vec<DailySnapshot>,
+    pub lead_times: Vec<LeadTimeSample>,
+    pub current_stats: DbStats,
+}
+
 /// Epic progress from `bd epic status --json`
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize, Debug, Clone)]
